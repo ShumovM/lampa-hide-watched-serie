@@ -46,7 +46,14 @@
         syncCode: 'hws_sync_code',
         syncId: 'hws_sync_id',
         syncProfile: 'hws_sync_profile_id',
-        previewEnabled: 'hws_preview_enabled'
+        previewEnabled: 'hws_preview_enabled',
+        previewInfo: 'hws_preview_info_enabled',
+        previewTrailer: 'hws_preview_trailer_enabled',
+        previewInfoDelay: 'hws_preview_info_delay',
+        previewTrailerDelay: 'hws_preview_trailer_delay',
+        previewSound: 'hws_preview_sound',
+        previewMovies: 'hws_preview_movies',
+        previewSeries: 'hws_preview_series'
     };
 
     var DEFAULT_THRESHOLD = 90;
@@ -676,10 +683,33 @@
             }
         }
 
+        function enabledSetting(name, fallback) {
+            try { return typeof options[name] !== 'function' || options[name]() !== false; } catch (e) { return fallback !== false; }
+        }
+
+        function mediaIsEnabled(data) {
+            if (typeof options.mediaEnabled !== 'function') return true;
+            try { return options.mediaEnabled(data && isTvCard(data) ? 'series' : 'movie') !== false; } catch (e) { return true; }
+        }
+
+        function panelDelay() {
+            var value = parseInt(typeof options.infoDelay === 'function' ? options.infoDelay() : PANEL_DELAY, 10);
+            return !isNaN(value) && value >= 0 && value <= 10000 ? value : PANEL_DELAY;
+        }
+
+        function trailerDelay() {
+            var value = parseInt(typeof options.trailerDelay === 'function' ? options.trailerDelay() : TRAILER_DELAY, 10);
+            return !isNaN(value) && value >= 0 && value <= 30000 ? value : TRAILER_DELAY;
+        }
+
+        function shouldShowPanel() {
+            return enabledSetting('showInfo', true) || enabledSetting('autoTrailer', true);
+        }
+
         function setFocused(element) {
             var data = cardData(element);
 
-            if (!data || !isEnabled()) {
+            if (!data || !isEnabled() || !mediaIsEnabled(data)) {
                 if (focusedCard) resetPreview();
                 focusedCard = null;
                 return;
@@ -692,11 +722,13 @@
             focusedCard = element;
             var token = focusToken;
 
-            panelTimer = setTimer(function () {
-                panelTimer = null;
-                if (!started || token !== focusToken || focusedCard !== element || !isEnabled()) return;
-                showPanel(data);
-            }, PANEL_DELAY);
+            if (shouldShowPanel()) {
+                panelTimer = setTimer(function () {
+                    panelTimer = null;
+                    if (!started || token !== focusToken || focusedCard !== element || !isEnabled()) return;
+                    showPanel(data);
+                }, panelDelay());
+            }
         }
 
         function resetPreview() {
@@ -812,14 +844,16 @@
                 documentRef.body.appendChild(panel);
             }
 
-            renderPanel(data);
-            loadDetails(data);
-            if (typeof options.autoTrailer !== 'function' || options.autoTrailer() !== false) {
+            if (enabledSetting('showInfo', true)) {
+                renderPanel(data);
+                loadDetails(data);
+            }
+            if (enabledSetting('autoTrailer', true)) {
                 var token = focusToken;
                 trailerTimer = setTimer(function () {
                     trailerTimer = null;
                     if (token === focusToken && focusedCard && panel && isEnabled()) loadTrailer(data, token);
-                }, TRAILER_DELAY);
+                }, trailerDelay());
             }
         }
 
@@ -1131,6 +1165,23 @@
             return true;
         }
 
+        function settingsChanged() {
+            if (!isEnabled()) {
+                stop();
+                return false;
+            }
+
+            if (!started) start();
+            if (focusedCard && started) {
+                var current = focusedCard;
+                resetPreview();
+                focusedCard = null;
+                setFocused(current);
+            }
+
+            return started;
+        }
+
         function stop() {
             resetPreview();
             if (started && documentRef) documentRef.removeEventListener('hover:focus', onFocus, true);
@@ -1141,6 +1192,11 @@
 
             observer = null;
             started = false;
+            focusedCard = null;
+        }
+
+        function suspend() {
+            resetPreview();
             focusedCard = null;
         }
 
@@ -1171,7 +1227,9 @@
             init: init,
             start: start,
             stop: stop,
+            suspend: suspend,
             destroy: destroy,
+            settingsChanged: settingsChanged,
             state: state
         };
     }
@@ -1265,6 +1323,12 @@
             enabled: function () {
                 return setting(SETTINGS.previewEnabled, true);
             },
+            showInfo: function () { return setting(SETTINGS.previewInfo, true); },
+            autoTrailer: function () { return setting(SETTINGS.previewTrailer, true); },
+            infoDelay: function () { return setting(SETTINGS.previewInfoDelay, 2000); },
+            trailerDelay: function () { return setting(SETTINGS.previewTrailerDelay, 3000); },
+            muted: function () { return setting(SETTINGS.previewSound, false) !== true; },
+            mediaEnabled: function (type) { return setting(type === 'series' ? SETTINGS.previewSeries : SETTINGS.previewMovies, true); },
             timers: timers,
             getDetails: function (type, id, ok, fail) {
                 tmdbGet(type + '/' + id, ok, fail);
@@ -2755,6 +2819,8 @@
          */
         function onFull(e) {
             if (!e || e.type !== 'complite') return;
+
+            smartPreview.suspend();
 
             try {
                 var movie = e.data && e.data.movie;
@@ -4305,6 +4371,7 @@
             var component = 'hide_watched_series';
             var statsComponent = 'hide_watched_series_stats';
             var syncComponent = 'hide_watched_series_sync';
+            var previewComponent = 'hide_watched_series_preview';
 
             try {
                 api.addComponent({
@@ -4320,6 +4387,8 @@
                 });
 
                 api.addComponent({ component: syncComponent, name: 'Синхронизация Supabase', icon: '<svg width="36" height="36" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4 12a8 8 0 0 1 14-5l2 2m0-5v5h-5M20 12a8 8 0 0 1-14 5l-2-2m0 5v-5h5" stroke="white" stroke-width="2"/></svg>' });
+
+                api.addComponent({ component: previewComponent, name: 'Smart Preview', icon: '<svg width="36" height="36" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="4" width="18" height="13" rx="2" stroke="white" stroke-width="2"/><path d="M8 21h8M12 17v4m-2-8 5-3-5-3v6z" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>' });
 
                 api.addParam({
                     component: component,
@@ -4348,6 +4417,55 @@
                     component: component,
                     param: { name: SETTINGS.debug, type: 'trigger', 'default': false },
                     field: { name: 'Режим отладки', description: 'Сообщения с меткой HideWatched в консоли Lampa' }
+                });
+
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewEnabled, type: 'trigger', 'default': true },
+                    field: { name: 'Включить Smart Preview', description: 'Автоматический предпросмотр выбранного фильма или сериала' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewInfo, type: 'trigger', 'default': true },
+                    field: { name: 'Информационная панель', description: 'Название, год, жанры, рейтинг и описание' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewTrailer, type: 'trigger', 'default': true },
+                    field: { name: 'Автозапуск трейлера', description: 'Запускать YouTube трейлер через выбранную задержку' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewInfoDelay, type: 'select', values: { '1000': '1 секунда', '2000': '2 секунды', '3000': '3 секунды', '5000': '5 секунд' }, 'default': '2000' },
+                    field: { name: 'Задержка панели', description: 'Время неподвижного фокуса до показа информации' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewTrailerDelay, type: 'select', values: { '1000': '1 секунда', '3000': '3 секунды', '5000': '5 секунд', '10000': '10 секунд' }, 'default': '3000' },
+                    field: { name: 'Задержка трейлера', description: 'Время после появления панели до поиска и запуска видео' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewSound, type: 'trigger', 'default': false },
+                    field: { name: 'Звук трейлера', description: 'По умолчанию трейлер запускается без звука' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewMovies, type: 'trigger', 'default': true },
+                    field: { name: 'Фильмы', description: 'Показывать Smart Preview для фильмов' },
+                    onChange: function () { smartPreview.settingsChanged(); }
+                });
+                api.addParam({
+                    component: previewComponent,
+                    param: { name: SETTINGS.previewSeries, type: 'trigger', 'default': true },
+                    field: { name: 'Сериалы', description: 'Показывать Smart Preview для сериалов и аниме' },
+                    onChange: function () { smartPreview.settingsChanged(); }
                 });
 
                 api.addParam({

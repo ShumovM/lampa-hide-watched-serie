@@ -282,3 +282,69 @@ test('autoplay-blocked event stops and removes player with a clear status', () =
     assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Автозапуск трейлера заблокирован');
     api.smartPreview.stop();
 });
+
+test('Smart Preview settings are registered separately and disable/re-enable its lifecycle', async () => {
+    const scheduled = [];
+    const env = createEnv({ version: '2.3.0', dom: true });
+    const api = env.install({ timers: {
+        set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+        interval() { return 0; }
+    } });
+    const params = env.Lampa.SettingsApi.params.filter((item) => item.component === 'hide_watched_series_preview');
+    const expected = [
+        'hws_preview_enabled', 'hws_preview_info_enabled', 'hws_preview_trailer_enabled',
+        'hws_preview_info_delay', 'hws_preview_trailer_delay', 'hws_preview_sound',
+        'hws_preview_movies', 'hws_preview_series'
+    ];
+
+    assert.deepEqual(params.map((item) => item.param.name), expected);
+    assert.equal(params.filter((item) => item.param.type === 'select').length, 2);
+
+    const enabled = params.find((item) => item.param.name === 'hws_preview_enabled');
+    const delay = params.find((item) => item.param.name === 'hws_preview_info_delay');
+    env.Lampa.Storage.set('hws_preview_enabled', false);
+    enabled.onChange(false);
+    assert.equal(api.smartPreview.state().started, false);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+
+    env.Lampa.Storage.set('hws_preview_enabled', true);
+    enabled.onChange(true);
+    assert.equal(api.smartPreview.state().started, true);
+
+    env.Lampa.Storage.set('hws_preview_info_delay', '1000');
+    delay.onChange('1000');
+    const movie = env.makeCard(cardData(3401, 'movie'));
+    env.document.querySelector('.activitys').appendChild(movie);
+    movie.classList.add('focus');
+    await env.tick();
+    assert.equal(api.smartPreview.state().focusedId, 3401);
+    assert.ok(scheduled.some((item) => item.ms === 1000));
+    scheduled.filter((item) => item.ms === 1000).slice(-1)[0].fn();
+    assert.ok(env.document.querySelector('.hws-smart-preview'));
+
+    env.Lampa.Storage.set('hws_preview_movies', false);
+    params.find((item) => item.param.name === 'hws_preview_movies').onChange(false);
+    assert.equal(api.smartPreview.state().focusedId, null);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    api.smartPreview.destroy();
+});
+
+test('opening a Lampa full card suspends Smart Preview', () => {
+    const scheduled = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    const api = env.install({ timers: {
+        set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+        interval() { return 0; }
+    } });
+    const movie = cardData(3402, 'movie');
+    const element = env.makeCard(movie);
+    env.document.querySelector('.activitys').appendChild(element);
+    focusEvent(env, element);
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    assert.ok(env.document.querySelector('.hws-smart-preview'));
+
+    env.openFull(movie);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    assert.equal(api.smartPreview.state().focusedId, null);
+    api.smartPreview.destroy();
+});

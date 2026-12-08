@@ -87,11 +87,12 @@ test('disabled Smart Preview installs no focus tracking and leaves catalog cards
 
 test('information panel is delayed, renders card data as text, and follows the current focus', () => {
     const scheduled = [];
+    let detailRequests = 0;
     const env = createEnv({ version: '3.x', dom: true });
     const api = env.install({ timers: {
         set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
         interval() { return 0; }
-    } });
+    }, fetch(path, ok, fail) { detailRequests++; return fail('offline'); } });
     const first = env.makeCard({
         id: 3201,
         source: 'tmdb',
@@ -127,6 +128,7 @@ test('information panel is delayed, renders card data as text, and follows the c
     assert.match(updated.querySelector('.hws-smart-preview__meta').textContent, /2022.*8\.2.*123 мин/);
     assert.equal(updated.querySelector('.hws-smart-preview__genres').textContent, 'Drama');
     assert.equal(updated.querySelector('.hws-smart-preview__overview').textContent, 'Description from card data');
+    assert.equal(detailRequests, 1, 'only the incomplete series should request TMDB details');
 
     api.smartPreview.stop();
     assert.equal(env.document.querySelector('.hws-smart-preview'), null);

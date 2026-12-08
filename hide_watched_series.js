@@ -791,6 +791,17 @@
             return names.join(' · ');
         }
 
+        function needsDetails(data) {
+            var runtime = valueFor(data, ['runtime', 'episode_run_time']);
+            var hasRuntime = isArray(runtime) ? runtime.length > 0 : Number(runtime) > 0;
+            var hasRating = Number(valueFor(data, ['vote_average', 'imdb_rating', 'kp_rating'])) > 0;
+
+            if (!yearOf(data) || !genresOf(data) || !hasRating || !hasRuntime || !safeText(valueFor(data, ['overview', 'description']))) return true;
+            if (isTvCard(data) && (!Number(valueFor(data, ['number_of_seasons'])) || !Number(valueFor(data, ['number_of_episodes'])))) return true;
+
+            return false;
+        }
+
         function makePanel() {
             if (!documentRef || !documentRef.body) return null;
             var box = documentRef.createElement('div');
@@ -858,7 +869,7 @@
         }
 
         function loadDetails(data) {
-            if (typeof options.getDetails !== 'function' || !data || !data.id) return;
+            if (typeof options.getDetails !== 'function' || !data || !data.id || !needsDetails(data)) return;
             var source = (data.source || 'tmdb').toLowerCase();
             if (source !== 'tmdb' && source !== 'cub') return;
             var type = isTvCard(data) ? 'tv' : 'movie';

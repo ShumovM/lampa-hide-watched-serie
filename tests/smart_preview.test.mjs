@@ -192,35 +192,28 @@ test('removing the active Lampa row immediately tears down its preview observer 
     api.smartPreview.destroy();
 });
 
-test('trailer lookup prefers Lampa language, falls back to English, starts muted, and stops on focus change', () => {
+test('Rutube trailer is searched and played muted inside the existing preview, then stops on focus change', () => {
     const scheduled = [];
-    const requested = [];
+    const requests = [];
     const playback = [];
     const env = createEnv({ version: '3.x', dom: true });
-    env.win.YT = { Player: function (target, config) {
-        this.stopVideo = () => playback.push('stop');
-        this.destroy = () => playback.push('destroy');
-        this.mute = () => playback.push('mute');
-        this.unMute = () => playback.push('unmute');
-        this.playVideo = () => playback.push('play');
-        this.config = config;
-        config.events.onReady({ target: this });
-    } };
+    env.window.HTMLMediaElement.prototype.play = function () { playback.push('play'); return Promise.resolve(); };
+    env.window.HTMLMediaElement.prototype.pause = function () { playback.push('pause'); };
+    env.window.HTMLMediaElement.prototype.load = function () {};
     const api = env.install({
         timers: {
             set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
             interval() { return 0; }
         },
-        fetch(path, ok, fail) {
-            requested.push(path);
-            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [
-                { site: 'YouTube', type: 'Clip', key: 'unrelated_clip', iso_639_1: 'ru', official: true },
-                { site: 'YouTube', type: 'Trailer', key: 'english_only', iso_639_1: 'en', official: true }
+        fetchRutube(url, ok, fail) {
+            requests.push(url);
+            const id = 'a'.repeat(32);
+            if (url.indexOf('/api/search/video/') >= 0) return ok({ results: [
+                { id: 'b'.repeat(32), title: 'Unrelated movie 2020 trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + 'b'.repeat(32) },
+                { id, title: 'Test movie 3301 2020 трейлер', duration: 150, embed_url: 'https://rutube.ru/video/' + id }
             ] });
-            if (path.indexOf('/videos?language=en-US') >= 0) return ok({ results: [
-                { site: 'YouTube', type: 'Trailer', key: 'english_trailer', iso_639_1: 'en', official: true }
-            ] });
-            return fail('not found');
+            if (url.indexOf('/api/play/options/' + id) >= 0) return ok({ video_balancer: { m3u8: 'https://rutube.ru/hls/' + id + '/master.m3u8' } });
+            fail('unexpected Rutube URL');
         }
     });
     const movie = env.makeCard(cardData(3301, 'movie'));
@@ -232,34 +225,44 @@ test('trailer lookup prefers Lampa language, falls back to English, starts muted
     assert.ok(env.document.querySelector('.hws-smart-preview'));
     scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
 
-    assert.deepEqual(requested.filter((path) => path.indexOf('/videos') >= 0), [
-        'movie/3301/videos?language=ru',
-        'movie/3301/videos?language=en-US'
-    ]);
-    assert.deepEqual(playback.slice(0, 2), ['mute', 'play']);
-    assert.equal(env.document.querySelector('.hws-smart-preview__video iframe'), null);
-    assert.ok(env.document.querySelector('.hws-smart-preview__player'));
+    assert.equal(requests.length, 2);
+    assert.equal(new URL(requests[0]).searchParams.get('query'), 'Test movie 3301 2020 трейлер');
+    assert.equal(requests[1], 'https://rutube.ru/api/play/options/' + 'a'.repeat(32) + '/?format=json&no_404=true');
+    const video = env.document.querySelector('.hws-smart-preview__video video');
+    assert.ok(video);
+    assert.equal(video.muted, true);
+    assert.equal(video.playsInline, true);
+    assert.match(video.src, /master\.m3u8$/);
+    assert.equal(env.document.querySelector('script[src*="youtube"]'), null);
+    assert.deepEqual(playback, ['play']);
 
     focusEvent(env, next);
-    assert.deepEqual(playback.slice(-2), ['stop', 'destroy']);
+    assert.deepEqual(playback.slice(-1), ['pause']);
     assert.equal(activePreview(env), null);
     api.smartPreview.destroy();
 });
 
-test('no matching TMDB trailer does not load the YouTube API', () => {
+test('Rutube search rejects unrelated and non-trailer videos and reports no match', () => {
     const scheduled = [];
-    const requested = [];
+    const queries = [];
+    let streamRequests = 0;
     const env = createEnv({ version: '3.x', dom: true });
     const api = env.install({
         timers: {
             set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
             interval() { return 0; }
         },
-        fetch(path, ok, fail) {
-            requested.push(path);
-            if (path.indexOf('/videos') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Teaser', key: 'not_a_trailer', iso_639_1: 'ru' }] });
-            return fail('not found');
-        }
+        searchTrailers(type, data, query, ok) {
+            queries.push(query);
+            ok({ results: [
+                { id: 'c'.repeat(32), title: 'Test movie 3303 full movie', duration: 150, embed_url: 'https://rutube.ru/video/' + 'c'.repeat(32) },
+                { id: 'd'.repeat(32), title: 'Another film 2020 official trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + 'd'.repeat(32) },
+                { id: 'e'.repeat(32), title: 'Test movie 3303 trailer', duration: 700, embed_url: 'https://rutube.ru/video/' + 'e'.repeat(32) },
+                { id: '9'.repeat(32), title: 'Test movie 3303 2019 trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + '9'.repeat(32) },
+                { id: '8'.repeat(32), title: 'Trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + '8'.repeat(32) }
+            ] });
+        },
+        getTrailerStream() { streamRequests++; }
     });
     const movie = env.makeCard(cardData(3303, 'movie'));
     addToLine(env, movie);
@@ -267,80 +270,72 @@ test('no matching TMDB trailer does not load the YouTube API', () => {
     scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
     scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
 
-    assert.equal(requested.filter((path) => path.indexOf('/videos') >= 0).length, 2);
-    assert.equal(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'), null);
-    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Трейлер не найден');
+    assert.equal(queries.length, 3, 'tries Russian trailer, English trailer, then teaser terms');
+    assert.equal(streamRequests, 0);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Трейлер Rutube не найден');
     api.smartPreview.stop();
 });
 
-test('YouTube API is loaded only for a chosen trailer and pending callback is cancelled on stop', () => {
+test('late Rutube stream response does not create a player after focus changes', () => {
     const scheduled = [];
+    let streamResponse;
     const env = createEnv({ version: '3.x', dom: true });
     const api = env.install({
         timers: {
             set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
             interval() { return 0; }
         },
-        fetch(path, ok, fail) {
-            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Trailer', key: 'youtube_key_1', iso_639_1: 'ru' }] });
-            if (path.indexOf('/videos?language=en-US') >= 0) return ok({ results: [] });
-            return fail('not found');
-        }
+        searchTrailers(type, data, query, ok) {
+            const id = 'f'.repeat(32);
+            ok({ results: [{ id, title: 'Test movie 3304 2020 trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + id }] });
+        },
+        getTrailerStream(id, ok) { streamResponse = ok; }
     });
     const movie = env.makeCard(cardData(3304, 'movie'));
-    addToLine(env, movie);
+    const next = env.makeCard(cardData(3305, 'movie'));
+    addToLine(env, movie, next);
     focusEvent(env, movie);
-    assert.equal(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'), null);
     scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
     scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
-    assert.ok(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'));
-    assert.equal(typeof env.win.onYouTubeIframeAPIReady, 'function');
+    assert.equal(typeof streamResponse, 'function');
 
-    api.smartPreview.stop();
-    let created = false;
-    env.win.YT = { Player() { created = true; } };
-    env.win.onYouTubeIframeAPIReady();
-    assert.equal(created, false);
-    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    focusEvent(env, next);
+    streamResponse({ video_balancer: { m3u8: 'https://rutube.ru/hls/late/master.m3u8' } });
+    assert.equal(env.document.querySelector('.hws-smart-preview__video video'), null);
+    api.smartPreview.destroy();
 });
 
-test('autoplay-blocked event stops and removes player with a clear status', () => {
+test('Rutube playback errors clean up the video and show a useful status', () => {
     const scheduled = [];
-    let playerEvents;
     const playback = [];
     const env = createEnv({ version: '3.x', dom: true });
-    env.win.YT = { Player: function (target, config) {
-        playerEvents = config.events;
-        this.mute = () => playback.push('mute');
-        this.playVideo = () => playback.push('play');
-        this.stopVideo = () => playback.push('stop');
-        this.destroy = () => playback.push('destroy');
-        config.events.onReady({ target: this });
-    } };
+    env.window.HTMLMediaElement.prototype.play = function () { playback.push('play'); return Promise.resolve(); };
+    env.window.HTMLMediaElement.prototype.pause = function () { playback.push('pause'); };
+    env.window.HTMLMediaElement.prototype.load = function () {};
     const api = env.install({
         timers: {
             set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
             interval() { return 0; }
         },
-        fetch(path, ok, fail) {
-            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Trailer', key: 'youtube_key_2', iso_639_1: 'ru' }] });
-            return fail('not found');
-        }
+        searchTrailers(type, data, query, ok) {
+            const id = '1'.repeat(32);
+            ok({ results: [{ id, title: 'Test movie 3306 2020 trailer', duration: 150, embed_url: 'https://rutube.ru/video/' + id }] });
+        },
+        getTrailerStream(id, ok) { ok({ video_balancer: { m3u8: 'https://rutube.ru/hls/video/master.m3u8' } }); }
     });
-    const movie = env.makeCard(cardData(3305, 'movie'));
+    const movie = env.makeCard(cardData(3306, 'movie'));
     addToLine(env, movie);
     focusEvent(env, movie);
     scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
     scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
-    assert.deepEqual(playback.slice(0, 2), ['mute', 'play']);
+    const video = env.document.querySelector('.hws-smart-preview__video video');
+    video.onerror();
 
-    playerEvents.onAutoplayBlocked();
-    assert.deepEqual(playback.slice(-2), ['stop', 'destroy']);
-    assert.equal(env.document.querySelector('.hws-smart-preview__player'), null);
-    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Автозапуск трейлера заблокирован');
+    assert.deepEqual(playback, ['play', 'pause']);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video video'), null);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Rutube не воспроизвёл трейлер');
     api.smartPreview.stop();
 });
-
 test('Smart Preview settings are registered separately and disable/re-enable its lifecycle', async () => {
     const scheduled = [];
     const env = createEnv({ version: '2.3.0', dom: true });

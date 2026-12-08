@@ -630,7 +630,6 @@
         var trailerTimer = null;
         var player = null;
         var playerElement = null;
-        var apiWaiter = null;
         var focusToken = 0;
         var trailerCache = {};
         var trailerCacheKeys = [];
@@ -764,14 +763,6 @@
                 trailerTimer = null;
             }
 
-            if (apiWaiter) {
-                apiWaiter.active = false;
-                clearTimer(apiWaiter.timer);
-                var pendingYt = win.__hwsYouTubeWaiters || [];
-                for (var wi = pendingYt.length - 1; wi >= 0; wi--) if (pendingYt[wi] === apiWaiter) pendingYt.splice(wi, 1);
-                apiWaiter = null;
-            }
-
             destroyPlayer();
 
             if (layoutObserver) layoutObserver.disconnect();
@@ -885,8 +876,13 @@
 
         function destroyPlayer() {
             if (player) {
-                try { if (typeof player.stopVideo === 'function') player.stopVideo(); } catch (e) {}
-                try { if (typeof player.destroy === 'function') player.destroy(); } catch (e2) {}
+                try { if (typeof player.pause === 'function') player.pause(); } catch (e) {}
+            }
+
+            if (playerElement) {
+                try { playerElement.removeAttribute('src'); } catch (e2) {}
+                try { if (typeof playerElement.load === 'function') playerElement.load(); } catch (e3) {}
+                if (playerElement.parentNode) playerElement.parentNode.removeChild(playerElement);
             }
 
             player = null;
@@ -907,60 +903,99 @@
             if (status) status.textContent = message || '';
         }
 
-        function languageCode() {
-            var value = '';
-
-            try {
-                value = typeof options.language === 'function' ? options.language() : '';
-            } catch (e) {}
-
-            value = safeText(value).replace('_', '-');
-            return value || 'en-US';
+        function normalizedTitle(value) {
+            return safeText(value).toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/g, ' ').replace(/^\s+|\s+$/g, '');
         }
 
-        function baseLanguage(value) {
-            return safeText(value).toLowerCase().split('-')[0];
+        function rutubeId(item) {
+            var url = item && (item.video_url || item.embed_url || item.url) || '';
+            var match = /rutube\.ru\/(?:play\/embed|video\/private|video|shorts)\/([a-f0-9]{32,})/i.exec(url);
+            var id = item && item.id;
+
+            if (match) return match[1];
+            return /^[a-f0-9]{32,}$/i.test(id || '') ? id : '';
         }
 
-        function selectTrailer(json, lang) {
-            var videos = json && isArray(json.results) ? json.results : [];
+        function selectTrailer(json, data) {
+            var videos = isArray(json) ? json : (json && isArray(json.results) ? json.results : []);
             var best = null;
-            var targetLanguage = baseLanguage(lang);
+            var bestScore = -Infinity;
+            var titles = [data && data.title, data && data.name, data && data.original_title, data && data.original_name];
+            var year = safeText(valueFor(data, ['release_date', 'first_air_date'])).slice(0, 4);
 
-            for (var pass = 0; pass < 2 && !best; pass++) {
-                for (var i = 0; i < videos.length; i++) {
-                    var item = videos[i];
-                    if (!item || (item.site || '').toLowerCase() !== 'youtube' || (item.type || '').toLowerCase() !== 'trailer') continue;
-                    if (!/^[A-Za-z0-9_-]{6,}$/.test(item.key || '')) continue;
-                    if (baseLanguage(item.iso_639_1 || '') !== targetLanguage) continue;
-                    if (!best || (item.official && !best.official) || (Boolean(item.official) === Boolean(best.official) && (item.published_at || '') > (best.published_at || ''))) best = item;
+            for (var i = 0; i < videos.length; i++) {
+                var item = videos[i];
+                if (!item || !rutubeId(item)) continue;
+                if (item.is_hidden || item.is_deleted || item.is_locked || item.is_audio || item.is_paid || item.is_livestream || item.is_adult) continue;
+
+                var title = normalizedTitle(item.title || item.name);
+                if (!/(трейлер|trailer|тизер|teaser)/.test(title)) continue;
+                var duration = Number(item.duration) || 0;
+                if (duration <= 0 || duration >= 600) continue;
+
+                var score = duration > 120 ? 50 : 0;
+                var titleMatched = false;
+                for (var j = 0; j < titles.length; j++) {
+                    var candidate = normalizedTitle(titles[j]);
+                    if (!candidate) continue;
+                    var trailerTitle = title.replace(/\b(трейлер|trailer|тизер|teaser)\b/g, '').replace(/^\s+|\s+$/g, '');
+                    if (title.indexOf(candidate) >= 0 || (trailerTitle && candidate.indexOf(trailerTitle) === 0)) {
+                        score += 300;
+                        titleMatched = true;
+                        break;
+                    }
+
+                    var words = candidate.split(' ');
+                    var matches = 0;
+                    for (var k = 0; k < words.length; k++) {
+                        if (words[k].length > 2 && title.indexOf(words[k]) >= 0) matches++;
+                    }
+                    if (words.length && matches / words.length >= 0.6) {
+                        score += Math.round(200 * matches / words.length);
+                        titleMatched = true;
+                    }
                 }
 
-                if (best) break;
+                if (!titleMatched) continue;
+
+                if (year && /^\d{4}$/.test(year)) {
+                    var years = title.match(/\b(?:19|20)\d{2}\b/g) || [];
+                    if (years.indexOf(year) >= 0) score += 100;
+                    else if (years.length) continue;
+                }
+
+                if (score >= 100 && score > bestScore) {
+                    bestScore = score;
+                    best = { id: rutubeId(item), title: item.title || item.name || '' };
+                }
             }
 
             return best;
         }
 
-        function requestTrailer(data, preferred, done) {
+        function requestTrailer(data, done) {
             var type = isTvCard(data) ? 'tv' : 'movie';
-            var id = data.id;
-            var fallback = baseLanguage(preferred) !== 'en';
+            if (typeof options.searchTrailers !== 'function') return done(null);
+            var names = [data.title || data.name, data.original_title || data.original_name];
+            var year = safeText(valueFor(data, ['release_date', 'first_air_date'])).slice(0, 4);
+            var queries = [];
+            for (var i = 0; i < names.length; i++) {
+                var name = safeText(names[i]).replace(/^\s+|\s+$/g, '');
+                if (!name || (i && name.toLowerCase() === safeText(names[0]).toLowerCase())) continue;
+                queries.push([name, year, i ? 'trailer' : 'трейлер'].join(' '));
+            }
+            if (names[0]) queries.push([safeText(names[0]), year, 'тизер'].join(' '));
 
-            function request(lang, retryEnglish) {
-                if (typeof options.getVideos !== 'function') return done(null);
-                options.getVideos(type, id, lang, function (json) {
-                    var selected = selectTrailer(json, lang);
-                    if (selected) return done({ key: selected.key, language: lang });
-                    if (retryEnglish) request('en-US', false);
-                    else done(null);
-                }, function () {
-                    if (retryEnglish) request('en-US', false);
-                    else done(null);
-                });
+            function request(index) {
+                if (index >= queries.length) return done(null);
+                options.searchTrailers(type, data, queries[index], function (json) {
+                    var selected = selectTrailer(json, data);
+                    if (selected) done(selected);
+                    else request(index + 1);
+                }, function () { request(index + 1); });
             }
 
-            request(preferred, fallback);
+            request(0);
         }
 
         function showTrailer(data, token, videoInfo) {
@@ -976,108 +1011,40 @@
                 trailerStatus(message || 'Трейлер недоступен');
             }
 
-            function create() {
+            if (videoInfo.streamUrl) return createPlayer(videoInfo.streamUrl);
+            if (typeof options.getTrailerStream !== 'function') return fail('Плеер Rutube недоступен');
+            options.getTrailerStream(videoInfo.id, function (json) {
+                if (token !== focusToken || !panel) return;
+                var streamUrl = json && json.video_balancer && json.video_balancer.m3u8;
+                if (!streamUrl) return fail('Rutube не отдал видео');
+                videoInfo.streamUrl = streamUrl;
+                createPlayer(streamUrl);
+            }, function () { fail('Не удалось получить видео Rutube'); });
+
+            function createPlayer(streamUrl) {
                 if (token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
-                var yt = win.YT;
-                if (!yt || typeof yt.Player !== 'function') return fail('YouTube недоступен');
-                var target = documentRef.createElement('div');
-                target.className = 'hws-smart-preview__player';
-                host.appendChild(target);
-                playerElement = target;
+                var video = documentRef.createElement('video');
+                video.className = 'hws-smart-preview__player';
+                video.setAttribute('playsinline', 'playsinline');
+                video.setAttribute('muted', 'muted');
+                video.setAttribute('autoplay', 'autoplay');
+                video.setAttribute('preload', 'metadata');
+                video.muted = typeof options.muted !== 'function' || options.muted() !== false;
+                video.autoplay = true;
+                video.playsInline = true;
+                video.style.objectFit = 'cover';
+                video.src = streamUrl;
+                video.onerror = function () { fail('Rutube не воспроизвёл трейлер'); };
+                host.appendChild(video);
+                player = video;
+                playerElement = video;
                 trailerStatus('');
 
                 try {
-                    player = new yt.Player(target, {
-                        videoId: videoInfo.key,
-                        playerVars: { controls: 0, playsinline: 1, rel: 0, modestbranding: 1, fs: 0, disablekb: 1 },
-                        events: {
-                            onReady: function (event) {
-                                if (token !== focusToken || !panel) {
-                                    try { event.target.destroy(); } catch (e) {}
-                                    return;
-                                }
-                                try {
-                                    if (typeof options.muted !== 'function' || options.muted() !== false) event.target.mute();
-                                    else event.target.unMute();
-                                    event.target.playVideo();
-                                } catch (e2) { fail('Не удалось запустить трейлер'); }
-                            },
-                            onAutoplayBlocked: function () {
-                                fail('Автозапуск трейлера заблокирован');
-                            },
-                            onError: function () {
-                                fail('YouTube не воспроизвёл трейлер');
-                            }
-                        }
-                    });
-                } catch (e3) {
-                    fail('Не удалось создать YouTube-плеер');
-                }
-            }
-
-            function apiError() {
-                fail('YouTube API недоступен');
-            }
-
-            if (win.YT && typeof win.YT.Player === 'function') return create();
-
-            var waiters = win.__hwsYouTubeWaiters;
-            if (!isArray(waiters)) waiters = win.__hwsYouTubeWaiters = [];
-            var waiter = { active: true, ready: create, error: apiError, timer: null };
-            apiWaiter = waiter;
-            waiter.timer = setTimer(function () {
-                if (!waiter.active) return;
-                waiter.active = false;
-                if (apiWaiter === waiter) apiWaiter = null;
-                apiError();
-            }, 15000);
-            waiters.push(waiter);
-
-            if (!win.__hwsYouTubeHooked) {
-                win.__hwsYouTubeHooked = true;
-                var previousReady = win.onYouTubeIframeAPIReady;
-                var readyHook = function () {
-                    if (typeof previousReady === 'function') {
-                        try { previousReady(); } catch (e) {}
-                    }
-                    var callbacks = win.__hwsYouTubeWaiters || [];
-                    win.__hwsYouTubeWaiters = [];
-                    for (var i = 0; i < callbacks.length; i++) {
-                        if (!callbacks[i].active) continue;
-                        callbacks[i].active = false;
-                        clearTimer(callbacks[i].timer);
-                        if (apiWaiter === callbacks[i]) apiWaiter = null;
-                        try { callbacks[i].ready(); } catch (e2) { callbacks[i].error(); }
-                    }
-                    if (win.onYouTubeIframeAPIReady === readyHook) win.onYouTubeIframeAPIReady = previousReady;
-                    win.__hwsYouTubeHooked = false;
-                };
-                win.onYouTubeIframeAPIReady = readyHook;
-            }
-
-            if (!win.__hwsYouTubeScriptLoading) {
-                var existingScript = documentRef.querySelector && documentRef.querySelector('script[src="https://www.youtube.com/iframe_api"]');
-
-                if (existingScript) win.__hwsYouTubeScriptLoading = true;
-                else {
-                    win.__hwsYouTubeScriptLoading = true;
-                    var script = documentRef.createElement('script');
-                    script.src = 'https://www.youtube.com/iframe_api';
-                    script.async = true;
-                    script.onerror = function () {
-                        var callbacks = win.__hwsYouTubeWaiters || [];
-                        win.__hwsYouTubeWaiters = [];
-                        win.__hwsYouTubeScriptLoading = false;
-                        if (script.parentNode) script.parentNode.removeChild(script);
-                        for (var i = 0; i < callbacks.length; i++) {
-                            if (!callbacks[i].active) continue;
-                            callbacks[i].active = false;
-                            clearTimer(callbacks[i].timer);
-                            if (apiWaiter === callbacks[i]) apiWaiter = null;
-                            try { callbacks[i].error(); } catch (e) {}
-                        }
-                    };
-                    (documentRef.head || documentRef.documentElement).appendChild(script);
+                    var promise = video.play();
+                    if (promise && typeof promise.catch === 'function') promise.catch(function () { fail('Не удалось запустить трейлер'); });
+                } catch (e) {
+                    fail('Не удалось запустить трейлер');
                 }
             }
         }
@@ -1086,16 +1053,14 @@
             var type = isTvCard(data) ? 'tv' : 'movie';
             var key = type + ':' + data.id;
             if (trailerCache[key] === false) return;
-            if (trailerCache[key] && trailerCache[key].key) return showTrailer(data, token, trailerCache[key]);
+            if (trailerCache[key] && trailerCache[key].id) return showTrailer(data, token, trailerCache[key]);
             if (trailerCache['$' + key]) return;
             trailerCache['$' + key] = true;
-            var preferred = languageCode();
-
-            requestTrailer(data, preferred, function (videoInfo) {
+            requestTrailer(data, function (videoInfo) {
                 delete trailerCache['$' + key];
                 cacheResult(trailerCache, trailerCacheKeys, key, videoInfo || false);
                 if (!videoInfo) {
-                    if (token === focusToken) trailerStatus('Трейлер не найден');
+                    if (token === focusToken) trailerStatus('Трейлер Rutube не найден');
                     return;
                 }
 
@@ -1327,13 +1292,41 @@
             muted: function () { return setting(SETTINGS.previewSound, false) !== true; },
             mediaEnabled: function (type) { return setting(type === 'series' ? SETTINGS.previewSeries : SETTINGS.previewMovies, true); },
             timers: timers,
-            getVideos: function (type, id, language, ok, fail) {
-                tmdbGet(type + '/' + id + '/videos', ok, fail, language);
-            },
-            language: function () {
-                try { return L().Storage.field('tmdb_lang') || 'en-US'; } catch (e) { return 'en-US'; }
-            },
+            searchTrailers: options.searchTrailers || searchRutubeTrailers,
+            getTrailerStream: options.getTrailerStream || getRutubeTrailerStream,
         });
+
+        function rutubeRequest(url, ok, fail) {
+            if (typeof options.fetchRutube === 'function') return options.fetchRutube(url, ok, fail);
+
+            var request;
+            try {
+                request = new (L().Reguest)();
+                if (typeof request.timeout === 'function') request.timeout(REQUEST_TIMEOUT - 2000);
+                request.native(url, function (json) {
+                    try { request.clear(); } catch (e) {}
+                    ok(json);
+                }, function (error) {
+                    try { request.clear(); } catch (e2) {}
+                    fail(error || 'network');
+                });
+            } catch (e3) {
+                if (request) try { request.clear(); } catch (e4) {}
+                fail('network');
+            }
+        }
+
+        function searchRutubeTrailers(type, data, query, ok, fail) {
+            var url = 'https://rutube.ru/api/search/video/?query=' + encodeURIComponent(query) + '&format=json';
+            rutubeRequest(url, ok, function (error) {
+                if (win.AndroidJS) return fail(error);
+                rutubeRequest('https://rutube-search.root-1a7.workers.dev/' + url, ok, fail);
+            });
+        }
+
+        function getRutubeTrailerStream(id, ok, fail) {
+            rutubeRequest('https://rutube.ru/api/play/options/' + encodeURIComponent(id) + '/?format=json&no_404=true', ok, fail);
+        }
 
         function L() {
             return win.Lampa;
@@ -4427,7 +4420,7 @@
                 api.addParam({
                     component: previewComponent,
                     param: { name: SETTINGS.previewTrailer, type: 'trigger', 'default': true },
-                    field: { name: 'Автозапуск трейлера', description: 'Запускать YouTube трейлер через выбранную задержку' },
+                    field: { name: 'Автозапуск трейлера', description: 'Запускать трейлер Rutube через выбранную задержку' },
                     onChange: function () { smartPreview.settingsChanged(); }
                 });
                 api.addParam({

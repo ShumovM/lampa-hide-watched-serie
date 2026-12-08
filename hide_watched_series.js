@@ -45,7 +45,8 @@
         syncUrl: 'hws_sync_url',
         syncCode: 'hws_sync_code',
         syncId: 'hws_sync_id',
-        syncProfile: 'hws_sync_profile_id'
+        syncProfile: 'hws_sync_profile_id',
+        previewEnabled: 'hws_preview_enabled'
     };
 
     var DEFAULT_THRESHOLD = 90;
@@ -598,6 +599,159 @@
         return result;
     }
 
+    /* ======================================================================
+     * Smart Preview — focus-only prototype. No UI, requests or playback.
+     * ==================================================================== */
+
+    function createSmartPreview(options) {
+        options = options || {};
+
+        var win = options.window || {};
+        var isLegacy = Boolean(options.legacy);
+        var initialized = false;
+        var started = false;
+        var destroyed = false;
+        var documentRef = null;
+        var observer = null;
+        var focusedCard = null;
+
+        function hasClass(element, name) {
+            return Boolean(element && element.className && (' ' + element.className + ' ').indexOf(' ' + name + ' ') >= 0);
+        }
+
+        function cardFrom(node) {
+            while (node && node !== documentRef) {
+                if (hasClass(node, 'card') && hasClass(node, 'selector')) return node;
+                node = node.parentNode;
+            }
+
+            return null;
+        }
+
+        function cardData(element) {
+            var data = element && (element.card_data || element.data || element.cardData);
+
+            if (!data || typeof data !== 'object' || data.id === null || typeof data.id === 'undefined') return null;
+            if (typeof options.isMediaCard === 'function' && !options.isMediaCard(data)) return null;
+
+            return data;
+        }
+
+        function isEnabled() {
+            try {
+                return typeof options.enabled !== 'function' || options.enabled() !== false;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        function setFocused(element) {
+            var data = cardData(element);
+
+            if (!data || !isEnabled()) {
+                focusedCard = null;
+                return;
+            }
+
+            focusedCard = element;
+        }
+
+        function onFocus(event) {
+            if (!started || !isEnabled()) return;
+
+            setFocused(cardFrom(event && event.target));
+        }
+
+        function onClassChange(mutations) {
+            if (!started || !isEnabled()) return;
+
+            for (var i = 0; i < mutations.length; i++) {
+                var element = mutations[i].target;
+
+                if (!hasClass(element, 'card') || !hasClass(element, 'selector')) continue;
+
+                if (hasClass(element, 'focus')) setFocused(element);
+                else if (focusedCard === element) focusedCard = null;
+            }
+        }
+
+        function init() {
+            if (destroyed) return false;
+            if (initialized) return true;
+
+            documentRef = win.document || null;
+            initialized = Boolean(documentRef && (documentRef.body || documentRef.documentElement));
+
+            return initialized;
+        }
+
+        function start() {
+            if (destroyed || started || !init() || !isEnabled()) return false;
+
+            documentRef.addEventListener('hover:focus', onFocus, true);
+
+            // In Lampa 2.x the global source uses the legacy interaction classes.
+            // Observe only class changes and only inspect card selectors; no DOM polling.
+            if (isLegacy && (win.MutationObserver || win.WebKitMutationObserver)) {
+                var Observer = win.MutationObserver || win.WebKitMutationObserver;
+                observer = new Observer(onClassChange);
+                observer.observe(documentRef.body || documentRef.documentElement, {
+                    attributes: true,
+                    attributeFilter: ['class'],
+                    subtree: true
+                });
+            }
+
+            started = true;
+
+            if (isLegacy && documentRef.querySelectorAll) {
+                var selected = documentRef.querySelectorAll('.card.selector.focus');
+
+                for (var i = 0; i < selected.length; i++) setFocused(selected[i]);
+            }
+
+            return true;
+        }
+
+        function stop() {
+            if (started && documentRef) documentRef.removeEventListener('hover:focus', onFocus, true);
+            if (observer) observer.disconnect();
+
+            observer = null;
+            started = false;
+            focusedCard = null;
+        }
+
+        function destroy() {
+            if (destroyed) return;
+
+            stop();
+            initialized = false;
+            destroyed = true;
+            documentRef = null;
+        }
+
+        function state() {
+            var data = cardData(focusedCard);
+
+            return {
+                initialized: initialized,
+                started: started,
+                destroyed: destroyed,
+                focusedId: data ? data.id : null,
+                focusedTitle: data ? (data.title || data.name || data.original_title || data.original_name || '') : ''
+            };
+        }
+
+        return {
+            init: init,
+            start: start,
+            stop: stop,
+            destroy: destroy,
+            state: state
+        };
+    }
+
     function formatStatsDuration(seconds) {
         seconds = Math.max(0, Math.floor(Number(seconds) || 0));
         var minutes = Math.floor(seconds / 60);
@@ -677,6 +831,17 @@
         var warmupTimer = null;
         var stats = { hidden: 0, checks: 0, errors: 0 };
         var marking = null;
+        var manifest = win.Lampa && win.Lampa.Manifest;
+        var smartPreview = createSmartPreview({
+            window: win,
+            legacy: !manifest || parseInt(manifest.app_version, 10) < 3,
+            isMediaCard: function (card) {
+                return isMovieCard(card) || isTvCard(card);
+            },
+            enabled: function () {
+                return setting(SETTINGS.previewEnabled, true);
+            }
+        });
 
         function L() {
             return win.Lampa;
@@ -3864,6 +4029,8 @@
                 registerFavoriteFeed();
 
                 addSettings();
+                smartPreview.init();
+                smartPreview.start();
 
                 try {
                     if (lampa.Timeline && lampa.Timeline.listener && typeof lampa.Timeline.listener.follow === 'function') {
@@ -3928,6 +4095,7 @@
         var api = {
             version: VERSION,
             Core: Core,
+            smartPreview: smartPreview,
             mode: function () {
                 return mode;
             },

@@ -132,3 +132,153 @@ test('information panel is delayed, renders card data as text, and follows the c
     assert.equal(env.document.querySelector('.hws-smart-preview'), null);
     assert.equal(env.document.querySelector('#hws-smart-preview-style'), null);
 });
+
+test('trailer lookup prefers Lampa language, falls back to English, starts muted, and stops on focus change', () => {
+    const scheduled = [];
+    const requested = [];
+    const playback = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    env.win.YT = { Player: function (target, config) {
+        this.stopVideo = () => playback.push('stop');
+        this.destroy = () => playback.push('destroy');
+        this.mute = () => playback.push('mute');
+        this.unMute = () => playback.push('unmute');
+        this.playVideo = () => playback.push('play');
+        this.config = config;
+        config.events.onReady({ target: this });
+    } };
+    const api = env.install({
+        timers: {
+            set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+            interval() { return 0; }
+        },
+        fetch(path, ok, fail) {
+            requested.push(path);
+            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [
+                { site: 'YouTube', type: 'Clip', key: 'unrelated_clip', iso_639_1: 'ru', official: true },
+                { site: 'YouTube', type: 'Trailer', key: 'english_only', iso_639_1: 'en', official: true }
+            ] });
+            if (path.indexOf('/videos?language=en-US') >= 0) return ok({ results: [
+                { site: 'YouTube', type: 'Trailer', key: 'english_trailer', iso_639_1: 'en', official: true }
+            ] });
+            return fail('not found');
+        }
+    });
+    const movie = env.makeCard(cardData(3301, 'movie'));
+    const next = env.makeCard(cardData(3302, 'movie'));
+    env.document.querySelector('.activitys').appendChild(movie);
+    env.document.querySelector('.activitys').appendChild(next);
+    focusEvent(env, movie);
+
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    assert.ok(env.document.querySelector('.hws-smart-preview'));
+    scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
+
+    assert.deepEqual(requested.filter((path) => path.indexOf('/videos') >= 0), [
+        'movie/3301/videos?language=ru',
+        'movie/3301/videos?language=en-US'
+    ]);
+    assert.deepEqual(playback.slice(0, 2), ['mute', 'play']);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video iframe'), null);
+    assert.ok(env.document.querySelector('.hws-smart-preview__player'));
+
+    focusEvent(env, next);
+    assert.deepEqual(playback.slice(-2), ['stop', 'destroy']);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    api.smartPreview.destroy();
+});
+
+test('no matching TMDB trailer does not load the YouTube API', () => {
+    const scheduled = [];
+    const requested = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    const api = env.install({
+        timers: {
+            set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+            interval() { return 0; }
+        },
+        fetch(path, ok, fail) {
+            requested.push(path);
+            if (path.indexOf('/videos') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Teaser', key: 'not_a_trailer', iso_639_1: 'ru' }] });
+            return fail('not found');
+        }
+    });
+    const movie = env.makeCard(cardData(3303, 'movie'));
+    env.document.querySelector('.activitys').appendChild(movie);
+    focusEvent(env, movie);
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
+
+    assert.equal(requested.filter((path) => path.indexOf('/videos') >= 0).length, 2);
+    assert.equal(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'), null);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Трейлер не найден');
+    api.smartPreview.stop();
+});
+
+test('YouTube API is loaded only for a chosen trailer and pending callback is cancelled on stop', () => {
+    const scheduled = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    const api = env.install({
+        timers: {
+            set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+            interval() { return 0; }
+        },
+        fetch(path, ok, fail) {
+            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Trailer', key: 'youtube_key_1', iso_639_1: 'ru' }] });
+            if (path.indexOf('/videos?language=en-US') >= 0) return ok({ results: [] });
+            return fail('not found');
+        }
+    });
+    const movie = env.makeCard(cardData(3304, 'movie'));
+    env.document.querySelector('.activitys').appendChild(movie);
+    focusEvent(env, movie);
+    assert.equal(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'), null);
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
+    assert.ok(env.document.querySelector('script[src="https://www.youtube.com/iframe_api"]'));
+    assert.equal(typeof env.win.onYouTubeIframeAPIReady, 'function');
+
+    api.smartPreview.stop();
+    let created = false;
+    env.win.YT = { Player() { created = true; } };
+    env.win.onYouTubeIframeAPIReady();
+    assert.equal(created, false);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+});
+
+test('autoplay-blocked event stops and removes player with a clear status', () => {
+    const scheduled = [];
+    let playerEvents;
+    const playback = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    env.win.YT = { Player: function (target, config) {
+        playerEvents = config.events;
+        this.mute = () => playback.push('mute');
+        this.playVideo = () => playback.push('play');
+        this.stopVideo = () => playback.push('stop');
+        this.destroy = () => playback.push('destroy');
+        config.events.onReady({ target: this });
+    } };
+    const api = env.install({
+        timers: {
+            set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+            interval() { return 0; }
+        },
+        fetch(path, ok, fail) {
+            if (path.indexOf('/videos?language=ru') >= 0) return ok({ results: [{ site: 'YouTube', type: 'Trailer', key: 'youtube_key_2', iso_639_1: 'ru' }] });
+            return fail('not found');
+        }
+    });
+    const movie = env.makeCard(cardData(3305, 'movie'));
+    env.document.querySelector('.activitys').appendChild(movie);
+    focusEvent(env, movie);
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    scheduled.filter((item) => item.ms === 3000).slice(-1)[0].fn();
+    assert.deepEqual(playback.slice(0, 2), ['mute', 'play']);
+
+    playerEvents.onAutoplayBlocked();
+    assert.deepEqual(playback.slice(-2), ['stop', 'destroy']);
+    assert.equal(env.document.querySelector('.hws-smart-preview__player'), null);
+    assert.equal(env.document.querySelector('.hws-smart-preview__video-status').textContent, 'Автозапуск трейлера заблокирован');
+    api.smartPreview.stop();
+});

@@ -616,10 +616,18 @@
         var focusedCard = null;
         var panel = null;
         var panelTimer = null;
+        var trailerTimer = null;
+        var player = null;
+        var playerElement = null;
+        var apiWaiter = null;
         var focusToken = 0;
         var detailCache = {};
+        var trailerCache = {};
+        var detailCacheKeys = [];
+        var trailerCacheKeys = [];
 
         var PANEL_DELAY = 2000;
+        var TRAILER_DELAY = 3000;
 
         function setTimer(fn, delay) {
             return options.timers && typeof options.timers.set === 'function' ? options.timers.set(fn, delay) : setTimeout(fn, delay);
@@ -628,6 +636,14 @@
         function clearTimer(timer) {
             if (options.timers && typeof options.timers.clear === 'function') options.timers.clear(timer);
             else clearTimeout(timer);
+        }
+
+        function cacheResult(cache, keys, key, value) {
+            for (var i = keys.length - 1; i >= 0; i--) if (keys[i] === key) keys.splice(i, 1);
+            keys.push(key);
+            cache[key] = value;
+
+            while (keys.length > 100) delete cache[keys.shift()];
         }
 
         function hasClass(element, name) {
@@ -691,6 +707,21 @@
                 panelTimer = null;
             }
 
+            if (trailerTimer) {
+                clearTimer(trailerTimer);
+                trailerTimer = null;
+            }
+
+            if (apiWaiter) {
+                apiWaiter.active = false;
+                clearTimer(apiWaiter.timer);
+                var pendingYt = win.__hwsYouTubeWaiters || [];
+                for (var wi = pendingYt.length - 1; wi >= 0; wi--) if (pendingYt[wi] === apiWaiter) pendingYt.splice(wi, 1);
+                apiWaiter = null;
+            }
+
+            destroyPlayer();
+
             if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
             panel = null;
         }
@@ -733,7 +764,7 @@
             var box = documentRef.createElement('div');
             box.className = 'hws-smart-preview';
             box.setAttribute('aria-live', 'polite');
-            box.innerHTML = '<div class="hws-smart-preview__type"></div><div class="hws-smart-preview__title"></div><div class="hws-smart-preview__original"></div><div class="hws-smart-preview__meta"></div><div class="hws-smart-preview__genres"></div><div class="hws-smart-preview__overview"></div>';
+            box.innerHTML = '<div class="hws-smart-preview__video"></div><div class="hws-smart-preview__video-status"></div><div class="hws-smart-preview__type"></div><div class="hws-smart-preview__title"></div><div class="hws-smart-preview__original"></div><div class="hws-smart-preview__meta"></div><div class="hws-smart-preview__genres"></div><div class="hws-smart-preview__overview"></div>';
 
             return box;
         }
@@ -743,7 +774,7 @@
             var style = documentRef.createElement('style');
             style.id = 'hws-smart-preview-style';
             style.type = 'text/css';
-            style.appendChild(documentRef.createTextNode('.hws-smart-preview{position:fixed;z-index:9998;right:4%;bottom:8%;box-sizing:border-box;width:36%;max-width:560px;max-height:42%;overflow:hidden;padding:22px 26px;color:#fff;background:rgba(16,18,22,.94);border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.4);font-family:Arial,sans-serif;pointer-events:none}.hws-smart-preview__type{margin-bottom:8px;color:#8ddc9c;font-size:13px;letter-spacing:.12em;text-transform:uppercase}.hws-smart-preview__title{font-size:26px;font-weight:700;line-height:1.15}.hws-smart-preview__original,.hws-smart-preview__meta,.hws-smart-preview__genres{margin-top:8px;color:rgba(255,255,255,.76);font-size:15px}.hws-smart-preview__overview{display:-webkit-box;overflow:hidden;margin-top:12px;color:rgba(255,255,255,.9);font-size:15px;line-height:1.4;-webkit-line-clamp:4;-webkit-box-orient:vertical}@media(max-width:900px){.hws-smart-preview{right:3%;bottom:6%;width:44%;padding:16px 18px}.hws-smart-preview__title{font-size:20px}.hws-smart-preview__overview{font-size:13px}}'));
+            style.appendChild(documentRef.createTextNode('.hws-smart-preview{position:fixed;z-index:9998;right:4%;bottom:8%;box-sizing:border-box;width:38%;max-width:600px;max-height:55%;overflow:hidden;padding:18px 22px;color:#fff;background:rgba(16,18,22,.96);border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.4);font-family:Arial,sans-serif;pointer-events:none}.hws-smart-preview__video{position:relative;width:100%;padding-top:56.25%;overflow:hidden;background:#090a0d}.hws-smart-preview__video iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}.hws-smart-preview__video-status:empty{display:none}.hws-smart-preview__video-status{padding:5px 0;color:rgba(255,255,255,.65);font-size:12px}.hws-smart-preview__type{margin:10px 0 7px;color:#8ddc9c;font-size:13px;letter-spacing:.12em;text-transform:uppercase}.hws-smart-preview__title{font-size:26px;font-weight:700;line-height:1.15}.hws-smart-preview__original,.hws-smart-preview__meta,.hws-smart-preview__genres{margin-top:8px;color:rgba(255,255,255,.76);font-size:15px}.hws-smart-preview__overview{display:-webkit-box;overflow:hidden;margin-top:12px;color:rgba(255,255,255,.9);font-size:15px;line-height:1.4;-webkit-line-clamp:4;-webkit-box-orient:vertical}@media(max-width:900px){.hws-smart-preview{right:3%;bottom:6%;width:44%;padding:14px 16px}.hws-smart-preview__title{font-size:20px}.hws-smart-preview__overview{font-size:13px}}'));
             (documentRef.head || documentRef.documentElement).appendChild(style);
         }
 
@@ -783,6 +814,13 @@
 
             renderPanel(data);
             loadDetails(data);
+            if (typeof options.autoTrailer !== 'function' || options.autoTrailer() !== false) {
+                var token = focusToken;
+                trailerTimer = setTimer(function () {
+                    trailerTimer = null;
+                    if (token === focusToken && focusedCard && panel && isEnabled()) loadTrailer(data, token);
+                }, TRAILER_DELAY);
+            }
         }
 
         function loadDetails(data) {
@@ -806,11 +844,233 @@
             if (detailCache['$' + key]) return;
             detailCache['$' + key] = true;
             options.getDetails(type, data.id, function (details) {
-                detailCache[key] = details;
+                cacheResult(detailCache, detailCacheKeys, key, details);
                 delete detailCache['$' + key];
                 apply(details);
             }, function () {
                 delete detailCache['$' + key];
+            });
+        }
+
+        function destroyPlayer() {
+            if (player) {
+                try { if (typeof player.stopVideo === 'function') player.stopVideo(); } catch (e) {}
+                try { if (typeof player.destroy === 'function') player.destroy(); } catch (e2) {}
+            }
+
+            player = null;
+            playerElement = null;
+
+            if (panel) {
+                var video = panel.querySelector('.hws-smart-preview__video');
+                if (video) {
+                    video.innerHTML = '';
+                    video.style.display = 'none';
+                }
+            }
+        }
+
+        function trailerStatus(message) {
+            if (!panel) return;
+            var status = panel.querySelector('.hws-smart-preview__video-status');
+            if (status) status.textContent = message || '';
+        }
+
+        function languageCode() {
+            var value = '';
+
+            try {
+                value = typeof options.language === 'function' ? options.language() : '';
+            } catch (e) {}
+
+            value = safeText(value).replace('_', '-');
+            return value || 'en-US';
+        }
+
+        function baseLanguage(value) {
+            return safeText(value).toLowerCase().split('-')[0];
+        }
+
+        function selectTrailer(json, lang) {
+            var videos = json && isArray(json.results) ? json.results : [];
+            var best = null;
+            var targetLanguage = baseLanguage(lang);
+
+            for (var pass = 0; pass < 2 && !best; pass++) {
+                for (var i = 0; i < videos.length; i++) {
+                    var item = videos[i];
+                    if (!item || (item.site || '').toLowerCase() !== 'youtube' || (item.type || '').toLowerCase() !== 'trailer') continue;
+                    if (!/^[A-Za-z0-9_-]{6,}$/.test(item.key || '')) continue;
+                    if (baseLanguage(item.iso_639_1 || '') !== targetLanguage) continue;
+                    if (!best || (item.official && !best.official) || (Boolean(item.official) === Boolean(best.official) && (item.published_at || '') > (best.published_at || ''))) best = item;
+                }
+
+                if (best) break;
+            }
+
+            return best;
+        }
+
+        function requestTrailer(data, preferred, done) {
+            var type = isTvCard(data) ? 'tv' : 'movie';
+            var id = data.id;
+            var fallback = baseLanguage(preferred) !== 'en';
+
+            function request(lang, retryEnglish) {
+                if (typeof options.getVideos !== 'function') return done(null);
+                options.getVideos(type, id, lang, function (json) {
+                    var selected = selectTrailer(json, lang);
+                    if (selected) return done({ key: selected.key, language: lang });
+                    if (retryEnglish) request('en-US', false);
+                    else done(null);
+                }, function () {
+                    if (retryEnglish) request('en-US', false);
+                    else done(null);
+                });
+            }
+
+            request(preferred, fallback);
+        }
+
+        function showTrailer(data, token, videoInfo) {
+            if (!videoInfo || token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
+            var host = panel.querySelector('.hws-smart-preview__video');
+            if (!host) return;
+            host.style.display = 'block';
+            trailerStatus('Загрузка трейлера…');
+
+            function fail(message) {
+                if (token !== focusToken || !panel) return;
+                destroyPlayer();
+                trailerStatus(message || 'Трейлер недоступен');
+            }
+
+            function create() {
+                if (token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
+                var yt = win.YT;
+                if (!yt || typeof yt.Player !== 'function') return fail('YouTube недоступен');
+                var target = documentRef.createElement('div');
+                target.className = 'hws-smart-preview__player';
+                host.appendChild(target);
+                playerElement = target;
+                trailerStatus('');
+
+                try {
+                    player = new yt.Player(target, {
+                        videoId: videoInfo.key,
+                        playerVars: { controls: 0, playsinline: 1, rel: 0, modestbranding: 1, fs: 0, disablekb: 1 },
+                        events: {
+                            onReady: function (event) {
+                                if (token !== focusToken || !panel) {
+                                    try { event.target.destroy(); } catch (e) {}
+                                    return;
+                                }
+                                try {
+                                    if (typeof options.muted !== 'function' || options.muted() !== false) event.target.mute();
+                                    else event.target.unMute();
+                                    event.target.playVideo();
+                                } catch (e2) { fail('Не удалось запустить трейлер'); }
+                            },
+                            onAutoplayBlocked: function () {
+                                fail('Автозапуск трейлера заблокирован');
+                            },
+                            onError: function () {
+                                fail('YouTube не воспроизвёл трейлер');
+                            }
+                        }
+                    });
+                } catch (e3) {
+                    fail('Не удалось создать YouTube-плеер');
+                }
+            }
+
+            function apiError() {
+                fail('YouTube API недоступен');
+            }
+
+            if (win.YT && typeof win.YT.Player === 'function') return create();
+
+            var waiters = win.__hwsYouTubeWaiters;
+            if (!isArray(waiters)) waiters = win.__hwsYouTubeWaiters = [];
+            var waiter = { active: true, ready: create, error: apiError, timer: null };
+            apiWaiter = waiter;
+            waiter.timer = setTimer(function () {
+                if (!waiter.active) return;
+                waiter.active = false;
+                if (apiWaiter === waiter) apiWaiter = null;
+                apiError();
+            }, 15000);
+            waiters.push(waiter);
+
+            if (!win.__hwsYouTubeHooked) {
+                win.__hwsYouTubeHooked = true;
+                var previousReady = win.onYouTubeIframeAPIReady;
+                var readyHook = function () {
+                    if (typeof previousReady === 'function') {
+                        try { previousReady(); } catch (e) {}
+                    }
+                    var callbacks = win.__hwsYouTubeWaiters || [];
+                    win.__hwsYouTubeWaiters = [];
+                    for (var i = 0; i < callbacks.length; i++) {
+                        if (!callbacks[i].active) continue;
+                        callbacks[i].active = false;
+                        clearTimer(callbacks[i].timer);
+                        if (apiWaiter === callbacks[i]) apiWaiter = null;
+                        try { callbacks[i].ready(); } catch (e2) { callbacks[i].error(); }
+                    }
+                    if (win.onYouTubeIframeAPIReady === readyHook) win.onYouTubeIframeAPIReady = previousReady;
+                    win.__hwsYouTubeHooked = false;
+                };
+                win.onYouTubeIframeAPIReady = readyHook;
+            }
+
+            if (!win.__hwsYouTubeScriptLoading) {
+                var existingScript = documentRef.querySelector && documentRef.querySelector('script[src="https://www.youtube.com/iframe_api"]');
+
+                if (existingScript) win.__hwsYouTubeScriptLoading = true;
+                else {
+                    win.__hwsYouTubeScriptLoading = true;
+                    var script = documentRef.createElement('script');
+                    script.src = 'https://www.youtube.com/iframe_api';
+                    script.async = true;
+                    script.onerror = function () {
+                        var callbacks = win.__hwsYouTubeWaiters || [];
+                        win.__hwsYouTubeWaiters = [];
+                        win.__hwsYouTubeScriptLoading = false;
+                        if (script.parentNode) script.parentNode.removeChild(script);
+                        for (var i = 0; i < callbacks.length; i++) {
+                            if (!callbacks[i].active) continue;
+                            callbacks[i].active = false;
+                            clearTimer(callbacks[i].timer);
+                            if (apiWaiter === callbacks[i]) apiWaiter = null;
+                            try { callbacks[i].error(); } catch (e) {}
+                        }
+                    };
+                    (documentRef.head || documentRef.documentElement).appendChild(script);
+                }
+            }
+        }
+
+        function loadTrailer(data, token) {
+            var type = isTvCard(data) ? 'tv' : 'movie';
+            var key = type + ':' + data.id;
+            if (trailerCache[key] === false) return;
+            if (trailerCache[key] && trailerCache[key].key) return showTrailer(data, token, trailerCache[key]);
+            if (trailerCache['$' + key]) return;
+            trailerCache['$' + key] = true;
+            var preferred = languageCode();
+
+            requestTrailer(data, preferred, function (videoInfo) {
+                delete trailerCache['$' + key];
+                cacheResult(trailerCache, trailerCacheKeys, key, videoInfo || false);
+                if (!videoInfo) {
+                    if (token === focusToken) trailerStatus('Трейлер не найден');
+                    return;
+                }
+
+                // If focus left and returned while the request was pending, serve its result to the new focus.
+                var current = focusedCard && cardData(focusedCard);
+                if (current && (isTvCard(current) ? 'tv' : 'movie') + ':' + current.id === key && panel) showTrailer(current, focusToken, videoInfo);
             });
         }
 
@@ -1008,6 +1268,12 @@
             timers: timers,
             getDetails: function (type, id, ok, fail) {
                 tmdbGet(type + '/' + id, ok, fail);
+            },
+            getVideos: function (type, id, language, ok, fail) {
+                tmdbGet(type + '/' + id + '/videos', ok, fail, language);
+            },
+            language: function () {
+                try { return L().Storage.field('tmdb_lang') || 'en-US'; } catch (e) { return 'en-US'; }
             },
             isAnimeCard: isAnimeCard
         });
@@ -1905,7 +2171,7 @@
 
         /* ---------- запросы к TMDB ---------- */
 
-        function tmdbGet(path, ok, fail) {
+        function tmdbGet(path, ok, fail, language) {
             var done = false;
             var timer = timers.set(function () {
                 if (done) return;
@@ -1927,7 +2193,7 @@
             }
 
             try {
-                if (options.fetch) return options.fetch(path, function (json) {
+                if (options.fetch) return options.fetch(path + (language && path.indexOf('language=') < 0 ? (path.indexOf('?') >= 0 ? '&' : '?') + 'language=' + language : ''), function (json) {
                     finish(ok, json);
                 }, function (err) {
                     finish(fail, err || 'network');
@@ -1937,13 +2203,15 @@
 
                 if (!network) network = new lampa.Reguest();
 
-                var lang = 'ru';
+                var lang = language || 'ru';
 
-                try {
-                    lang = lampa.Storage.field('tmdb_lang') || lang;
-                } catch (e) {}
+                if (!language) {
+                    try {
+                        lang = lampa.Storage.field('tmdb_lang') || lang;
+                    } catch (e) {}
+                }
 
-                var url = lampa.TMDB.api(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + lampa.TMDB.key() + '&language=' + lang);
+                var url = lampa.TMDB.api(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'api_key=' + lampa.TMDB.key() + (path.indexOf('language=') >= 0 ? '' : '&language=' + lang));
 
                 if (typeof network.timeout === 'function') network.timeout(REQUEST_TIMEOUT - 2000);
 

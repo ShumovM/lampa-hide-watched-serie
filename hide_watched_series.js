@@ -620,17 +620,19 @@
         var destroyed = false;
         var documentRef = null;
         var observer = null;
+        var layoutObserver = null;
         var focusedCard = null;
         var panel = null;
+        var panelLine = null;
+        var closingPanel = null;
         var panelTimer = null;
+        var panelCloseTimer = null;
         var trailerTimer = null;
         var player = null;
         var playerElement = null;
         var apiWaiter = null;
         var focusToken = 0;
-        var detailCache = {};
         var trailerCache = {};
-        var detailCacheKeys = [];
         var trailerCacheKeys = [];
 
         var PANEL_DELAY = 2000;
@@ -706,18 +708,27 @@
             return enabledSetting('showInfo', true) || enabledSetting('autoTrailer', true);
         }
 
+        function lineForCard(element) {
+            while (element && element !== documentRef) {
+                if (hasClass(element, 'items-line')) return element;
+                element = element.parentNode;
+            }
+
+            return null;
+        }
+
         function setFocused(element) {
             var data = cardData(element);
 
             if (!data || !isEnabled() || !mediaIsEnabled(data)) {
-                if (focusedCard) resetPreview();
+                if (focusedCard) resetPreview(true);
                 focusedCard = null;
                 return;
             }
 
             if (focusedCard === element) return;
 
-            resetPreview();
+            resetPreview(true);
 
             focusedCard = element;
             var token = focusToken;
@@ -731,8 +742,17 @@
             }
         }
 
-        function resetPreview() {
+        function removePanel(element) {
+            if (element && element.parentNode) element.parentNode.removeChild(element);
+        }
+
+        function resetPreview(animate) {
             focusToken++;
+
+            if (panelCloseTimer) clearTimer(panelCloseTimer);
+            panelCloseTimer = null;
+            if (closingPanel) removePanel(closingPanel);
+            closingPanel = null;
 
             if (panelTimer) {
                 clearTimer(panelTimer);
@@ -754,8 +774,27 @@
 
             destroyPlayer();
 
-            if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-            panel = null;
+            if (layoutObserver) layoutObserver.disconnect();
+            layoutObserver = null;
+
+            if (panel) {
+                var oldPanel = panel;
+                panel = null;
+                panelLine = null;
+
+                if (animate) {
+                    closingPanel = oldPanel;
+                    oldPanel.style.height = '0px';
+                    oldPanel.style.opacity = '0';
+                    panelCloseTimer = setTimer(function () {
+                        removePanel(oldPanel);
+                        if (closingPanel === oldPanel) closingPanel = null;
+                        panelCloseTimer = null;
+                    }, 450);
+                } else {
+                    removePanel(oldPanel);
+                }
+            }
         }
 
         function safeText(value) {
@@ -770,44 +809,38 @@
             return '';
         }
 
-        function yearOf(data) {
-            var date = valueFor(data, ['release_date', 'first_air_date']);
-            var match = /^(\d{4})/.exec(safeText(date));
-
-            return match ? match[1] : '';
-        }
-
-        function genresOf(data) {
-            var genres = data && data.genres;
-            var names = [];
-
-            if (isArray(genres)) {
-                for (var i = 0; i < genres.length; i++) {
-                    var name = typeof genres[i] === 'string' ? genres[i] : genres[i] && genres[i].name;
-                    if (name) names.push(name);
-                }
-            }
-
-            return names.join(' · ');
-        }
-
-        function needsDetails(data) {
-            var runtime = valueFor(data, ['runtime', 'episode_run_time']);
-            var hasRuntime = isArray(runtime) ? runtime.length > 0 : Number(runtime) > 0;
-            var hasRating = Number(valueFor(data, ['vote_average', 'imdb_rating', 'kp_rating'])) > 0;
-
-            if (!yearOf(data) || !genresOf(data) || !hasRating || !hasRuntime || !safeText(valueFor(data, ['overview', 'description']))) return true;
-            if (isTvCard(data) && (!Number(valueFor(data, ['number_of_seasons'])) || !Number(valueFor(data, ['number_of_episodes'])))) return true;
-
-            return false;
-        }
-
-        function makePanel() {
-            if (!documentRef || !documentRef.body) return null;
+        function makePanel(data, line) {
+            if (!documentRef || !line || !line.parentNode) return null;
             var box = documentRef.createElement('div');
             box.className = 'hws-smart-preview';
             box.setAttribute('aria-live', 'polite');
-            box.innerHTML = '<div class="hws-smart-preview__video"></div><div class="hws-smart-preview__video-status"></div><div class="hws-smart-preview__type"></div><div class="hws-smart-preview__title"></div><div class="hws-smart-preview__original"></div><div class="hws-smart-preview__meta"></div><div class="hws-smart-preview__genres"></div><div class="hws-smart-preview__overview"></div>';
+            box.innerHTML = '<div class="hws-smart-preview__stage"><div class="hws-smart-preview__video"></div><div class="hws-smart-preview__video-status"></div><div class="hws-smart-preview__title"></div></div>';
+            var viewportWidth = Number(win.innerWidth) || Number(documentRef.documentElement && documentRef.documentElement.clientWidth) || 1280;
+            var viewportHeight = Number(win.innerHeight) || Number(documentRef.documentElement && documentRef.documentElement.clientHeight) || 720;
+            var stageWidth = Math.round(Math.min(viewportWidth * 0.92, viewportHeight * 0.62 * 16 / 9));
+            var stageHeight = Math.round(stageWidth * 9 / 16);
+            var stage = box.querySelector('.hws-smart-preview__stage');
+
+            box.style.height = '0px';
+            box.style.opacity = '0';
+            stage.style.width = stageWidth + 'px';
+            stage.style.height = stageHeight + 'px';
+            line.parentNode.insertBefore(box, line);
+            renderPanel(data);
+            box.offsetHeight;
+            box.style.height = stageHeight + 'px';
+            box.style.opacity = '1';
+
+            if ((win.MutationObserver || win.WebKitMutationObserver) && line.parentNode) {
+                var Observer = win.MutationObserver || win.WebKitMutationObserver;
+                layoutObserver = new Observer(function () {
+                    if (panelLine && !panelLine.parentNode) {
+                        resetPreview(false);
+                        focusedCard = null;
+                    }
+                });
+                layoutObserver.observe(line.parentNode, { childList: true });
+            }
 
             return box;
         }
@@ -817,47 +850,28 @@
             var style = documentRef.createElement('style');
             style.id = 'hws-smart-preview-style';
             style.type = 'text/css';
-            style.appendChild(documentRef.createTextNode('.hws-smart-preview{position:fixed;z-index:9998;right:4%;bottom:8%;box-sizing:border-box;width:38%;max-width:600px;max-height:55%;overflow:hidden;padding:18px 22px;color:#fff;background:rgba(16,18,22,.96);border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.4);font-family:Arial,sans-serif;pointer-events:none}.hws-smart-preview__video{position:relative;width:100%;padding-top:56.25%;overflow:hidden;background:#090a0d}.hws-smart-preview__video iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}.hws-smart-preview__video-status:empty{display:none}.hws-smart-preview__video-status{padding:5px 0;color:rgba(255,255,255,.65);font-size:12px}.hws-smart-preview__type{margin:10px 0 7px;color:#8ddc9c;font-size:13px;letter-spacing:.12em;text-transform:uppercase}.hws-smart-preview__title{font-size:26px;font-weight:700;line-height:1.15}.hws-smart-preview__original,.hws-smart-preview__meta,.hws-smart-preview__genres{margin-top:8px;color:rgba(255,255,255,.76);font-size:15px}.hws-smart-preview__overview{display:-webkit-box;overflow:hidden;margin-top:12px;color:rgba(255,255,255,.9);font-size:15px;line-height:1.4;-webkit-line-clamp:4;-webkit-box-orient:vertical}@media(max-width:900px){.hws-smart-preview{right:3%;bottom:6%;width:44%;padding:14px 16px}.hws-smart-preview__title{font-size:20px}.hws-smart-preview__overview{font-size:13px}}'));
+            style.appendChild(documentRef.createTextNode('.hws-smart-preview{position:relative;z-index:1;box-sizing:border-box;width:100%;height:0;margin:0 auto;overflow:hidden;opacity:0;transition:height .42s ease,opacity .32s ease;pointer-events:none}.hws-smart-preview__stage{position:relative;box-sizing:border-box;max-width:92%;margin:0 auto;overflow:hidden;border-radius:3px;background:linear-gradient(120deg,rgba(0,0,0,.5),rgba(0,0,0,.92))}.hws-smart-preview__video,.hws-smart-preview__player{position:absolute;top:0;left:0;width:100%;height:100%;overflow:hidden}.hws-smart-preview__video iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}.hws-smart-preview__video-status{position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);color:rgba(255,255,255,.76);font-size:18px;text-align:center;text-shadow:0 1px 6px #000}.hws-smart-preview__title{position:absolute;right:0;bottom:0;left:0;box-sizing:border-box;padding:5% 4% 2.5%;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.68));font-size:24px;font-size:2.4vw;font-weight:700;line-height:1.15;text-shadow:0 1px 5px rgba(0,0,0,.85)}.hws-smart-preview__title:empty{display:none}'));
             (documentRef.head || documentRef.documentElement).appendChild(style);
         }
 
         function renderPanel(data) {
             if (!panel) return;
             var title = safeText(valueFor(data, ['title', 'name', 'original_title', 'original_name']));
-            var original = safeText(valueFor(data, ['original_title', 'original_name']));
-            var meta = [];
-            var year = yearOf(data);
-            var rating = valueFor(data, ['vote_average', 'imdb_rating', 'kp_rating']);
-            var runtime = valueFor(data, ['runtime', 'episode_run_time']);
-            var age = valueFor(data, ['pg', 'certification', 'age']);
-            var seasons = valueFor(data, ['number_of_seasons']);
-            var episodes = valueFor(data, ['number_of_episodes']);
-            var kind = data && isTvCard(data) ? (typeof options.isAnimeCard === 'function' && options.isAnimeCard(data) ? 'Аниме' : 'Сериал') : 'Фильм';
-            if (year) meta.push(year);
-            if (rating) meta.push('★ ' + safeText(rating));
-            if (runtime) meta.push(safeText(isArray(runtime) ? runtime[0] : runtime) + ' мин');
-            if (age) meta.push(safeText(age));
-            if (seasons) meta.push(seasons + (Number(seasons) === 1 ? ' сезон' : ' сез.'));
-            if (episodes) meta.push(episodes + ' сер.');
-            panel.querySelector('.hws-smart-preview__type').textContent = kind;
             panel.querySelector('.hws-smart-preview__title').textContent = title;
-            panel.querySelector('.hws-smart-preview__original').textContent = original && original !== title ? original : '';
-            panel.querySelector('.hws-smart-preview__meta').textContent = meta.join('  ·  ');
-            panel.querySelector('.hws-smart-preview__genres').textContent = genresOf(data);
-            panel.querySelector('.hws-smart-preview__overview').textContent = safeText(valueFor(data, ['overview', 'description']));
         }
 
         function showPanel(data) {
             if (!panel) {
                 panelStyle();
-                panel = makePanel();
+                panelLine = lineForCard(focusedCard);
+                panel = makePanel(data, panelLine);
                 if (!panel) return;
-                documentRef.body.appendChild(panel);
             }
 
             if (enabledSetting('showInfo', true)) {
                 renderPanel(data);
-                loadDetails(data);
+            } else {
+                panel.querySelector('.hws-smart-preview__title').textContent = '';
             }
             if (enabledSetting('autoTrailer', true)) {
                 var token = focusToken;
@@ -866,35 +880,6 @@
                     if (token === focusToken && focusedCard && panel && isEnabled()) loadTrailer(data, token);
                 }, trailerDelay());
             }
-        }
-
-        function loadDetails(data) {
-            if (typeof options.getDetails !== 'function' || !data || !data.id || !needsDetails(data)) return;
-            var source = (data.source || 'tmdb').toLowerCase();
-            if (source !== 'tmdb' && source !== 'cub') return;
-            var type = isTvCard(data) ? 'tv' : 'movie';
-            var key = type + ':' + data.id;
-            var token = focusToken;
-
-            function apply(details) {
-                if (!details || token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
-                var merged = {};
-                var name;
-                for (name in data) if (Object.prototype.hasOwnProperty.call(data, name)) merged[name] = data[name];
-                for (name in details) if (Object.prototype.hasOwnProperty.call(details, name) && (merged[name] === null || typeof merged[name] === 'undefined' || merged[name] === '')) merged[name] = details[name];
-                renderPanel(merged);
-            }
-
-            if (detailCache[key]) return apply(detailCache[key]);
-            if (detailCache['$' + key]) return;
-            detailCache['$' + key] = true;
-            options.getDetails(type, data.id, function (details) {
-                cacheResult(detailCache, detailCacheKeys, key, details);
-                delete detailCache['$' + key];
-                apply(details);
-            }, function () {
-                delete detailCache['$' + key];
-            });
         }
 
         function destroyPlayer() {
@@ -1185,7 +1170,7 @@
             if (!started) start();
             if (focusedCard && started) {
                 var current = focusedCard;
-                resetPreview();
+                resetPreview(false);
                 focusedCard = null;
                 setFocused(current);
             }
@@ -1194,7 +1179,7 @@
         }
 
         function stop() {
-            resetPreview();
+            resetPreview(false);
             if (started && documentRef) documentRef.removeEventListener('hover:focus', onFocus, true);
             if (observer) observer.disconnect();
 
@@ -1207,7 +1192,7 @@
         }
 
         function suspend() {
-            resetPreview();
+            resetPreview(false);
             focusedCard = null;
         }
 
@@ -1341,16 +1326,12 @@
             muted: function () { return setting(SETTINGS.previewSound, false) !== true; },
             mediaEnabled: function (type) { return setting(type === 'series' ? SETTINGS.previewSeries : SETTINGS.previewMovies, true); },
             timers: timers,
-            getDetails: function (type, id, ok, fail) {
-                tmdbGet(type + '/' + id, ok, fail);
-            },
             getVideos: function (type, id, language, ok, fail) {
                 tmdbGet(type + '/' + id + '/videos', ok, fail, language);
             },
             language: function () {
                 try { return L().Storage.field('tmdb_lang') || 'en-US'; } catch (e) { return 'en-US'; }
             },
-            isAnimeCard: isAnimeCard
         });
 
         function L() {
@@ -4439,7 +4420,7 @@
                 api.addParam({
                     component: previewComponent,
                     param: { name: SETTINGS.previewInfo, type: 'trigger', 'default': true },
-                    field: { name: 'Информационная панель', description: 'Название, год, жанры, рейтинг и описание' },
+                    field: { name: 'Название поверх видео', description: 'Показывать название фильма или сериала на градиенте трейлера' },
                     onChange: function () { smartPreview.settingsChanged(); }
                 });
                 api.addParam({
@@ -4451,13 +4432,13 @@
                 api.addParam({
                     component: previewComponent,
                     param: { name: SETTINGS.previewInfoDelay, type: 'select', values: { '1000': '1 секунда', '2000': '2 секунды', '3000': '3 секунды', '5000': '5 секунд' }, 'default': '2000' },
-                    field: { name: 'Задержка панели', description: 'Время неподвижного фокуса до показа информации' },
+                    field: { name: 'Задержка предпросмотра', description: 'Время неподвижного фокуса до появления видеообласти' },
                     onChange: function () { smartPreview.settingsChanged(); }
                 });
                 api.addParam({
                     component: previewComponent,
                     param: { name: SETTINGS.previewTrailerDelay, type: 'select', values: { '1000': '1 секунда', '3000': '3 секунды', '5000': '5 секунд', '10000': '10 секунд' }, 'default': '3000' },
-                    field: { name: 'Задержка трейлера', description: 'Время после появления панели до поиска и запуска видео' },
+                    field: { name: 'Задержка трейлера', description: 'Время после появления видеообласти до поиска и запуска видео' },
                     onChange: function () { smartPreview.settingsChanged(); }
                 });
                 api.addParam({

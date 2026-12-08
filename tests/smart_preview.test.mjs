@@ -84,3 +84,51 @@ test('disabled Smart Preview installs no focus tracking and leaves catalog cards
     assert.equal(env.document.querySelectorAll('.smart-preview').length, 0);
     api.smartPreview.destroy();
 });
+
+test('information panel is delayed, renders card data as text, and follows the current focus', () => {
+    const scheduled = [];
+    const env = createEnv({ version: '3.x', dom: true });
+    const api = env.install({ timers: {
+        set(fn, ms) { scheduled.push({ fn, ms }); return scheduled.length; },
+        interval() { return 0; }
+    } });
+    const first = env.makeCard({
+        id: 3201,
+        source: 'tmdb',
+        title: '<Unsafe title>',
+        original_title: 'Original title',
+        release_date: '2022-06-01',
+        vote_average: 8.2,
+        runtime: 123,
+        genres: [{ id: 1, name: 'Drama' }],
+        overview: 'Description from card data'
+    });
+    const second = env.makeCard(cardData(3202, 'tv'));
+    env.document.querySelector('.activitys').appendChild(first);
+    env.document.querySelector('.activitys').appendChild(second);
+
+    focusEvent(env, first);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    assert.ok(scheduled.some((item) => item.ms === 2000));
+
+    focusEvent(env, second);
+    scheduled.filter((item) => item.ms === 2000).forEach((item) => item.fn());
+    const panel = env.document.querySelector('.hws-smart-preview');
+    assert.ok(panel);
+    assert.equal(panel.querySelector('.hws-smart-preview__title').textContent, 'Test series 3202');
+    assert.equal(panel.querySelector('.hws-smart-preview__type').textContent, 'Сериал');
+
+    focusEvent(env, first);
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    scheduled.filter((item) => item.ms === 2000).slice(-1)[0].fn();
+    const updated = env.document.querySelector('.hws-smart-preview');
+    assert.equal(updated.querySelector('.hws-smart-preview__title').textContent, '<Unsafe title>');
+    assert.equal(updated.querySelector('.hws-smart-preview__title').children.length, 0);
+    assert.match(updated.querySelector('.hws-smart-preview__meta').textContent, /2022.*8\.2.*123 мин/);
+    assert.equal(updated.querySelector('.hws-smart-preview__genres').textContent, 'Drama');
+    assert.equal(updated.querySelector('.hws-smart-preview__overview').textContent, 'Description from card data');
+
+    api.smartPreview.stop();
+    assert.equal(env.document.querySelector('.hws-smart-preview'), null);
+    assert.equal(env.document.querySelector('#hws-smart-preview-style'), null);
+});

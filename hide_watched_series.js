@@ -600,7 +600,7 @@
     }
 
     /* ======================================================================
-     * Smart Preview — focus-only prototype. No UI, requests or playback.
+     * Smart Preview — isolated focus and information panel module.
      * ==================================================================== */
 
     function createSmartPreview(options) {
@@ -614,6 +614,21 @@
         var documentRef = null;
         var observer = null;
         var focusedCard = null;
+        var panel = null;
+        var panelTimer = null;
+        var focusToken = 0;
+        var detailCache = {};
+
+        var PANEL_DELAY = 2000;
+
+        function setTimer(fn, delay) {
+            return options.timers && typeof options.timers.set === 'function' ? options.timers.set(fn, delay) : setTimeout(fn, delay);
+        }
+
+        function clearTimer(timer) {
+            if (options.timers && typeof options.timers.clear === 'function') options.timers.clear(timer);
+            else clearTimeout(timer);
+        }
 
         function hasClass(element, name) {
             return Boolean(element && element.className && (' ' + element.className + ' ').indexOf(' ' + name + ' ') >= 0);
@@ -649,11 +664,154 @@
             var data = cardData(element);
 
             if (!data || !isEnabled()) {
+                if (focusedCard) resetPreview();
                 focusedCard = null;
                 return;
             }
 
+            if (focusedCard === element) return;
+
+            resetPreview();
+
             focusedCard = element;
+            var token = focusToken;
+
+            panelTimer = setTimer(function () {
+                panelTimer = null;
+                if (!started || token !== focusToken || focusedCard !== element || !isEnabled()) return;
+                showPanel(data);
+            }, PANEL_DELAY);
+        }
+
+        function resetPreview() {
+            focusToken++;
+
+            if (panelTimer) {
+                clearTimer(panelTimer);
+                panelTimer = null;
+            }
+
+            if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+            panel = null;
+        }
+
+        function safeText(value) {
+            return value === null || typeof value === 'undefined' ? '' : String(value).replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
+        }
+
+        function valueFor(data, keys) {
+            for (var i = 0; i < keys.length; i++) {
+                if (data && data[keys[i]] !== null && typeof data[keys[i]] !== 'undefined' && data[keys[i]] !== '') return data[keys[i]];
+            }
+
+            return '';
+        }
+
+        function yearOf(data) {
+            var date = valueFor(data, ['release_date', 'first_air_date']);
+            var match = /^(\d{4})/.exec(safeText(date));
+
+            return match ? match[1] : '';
+        }
+
+        function genresOf(data) {
+            var genres = data && data.genres;
+            var names = [];
+
+            if (isArray(genres)) {
+                for (var i = 0; i < genres.length; i++) {
+                    var name = typeof genres[i] === 'string' ? genres[i] : genres[i] && genres[i].name;
+                    if (name) names.push(name);
+                }
+            }
+
+            return names.join(' · ');
+        }
+
+        function makePanel() {
+            if (!documentRef || !documentRef.body) return null;
+            var box = documentRef.createElement('div');
+            box.className = 'hws-smart-preview';
+            box.setAttribute('aria-live', 'polite');
+            box.innerHTML = '<div class="hws-smart-preview__type"></div><div class="hws-smart-preview__title"></div><div class="hws-smart-preview__original"></div><div class="hws-smart-preview__meta"></div><div class="hws-smart-preview__genres"></div><div class="hws-smart-preview__overview"></div>';
+
+            return box;
+        }
+
+        function panelStyle() {
+            if (!documentRef || documentRef.getElementById('hws-smart-preview-style')) return;
+            var style = documentRef.createElement('style');
+            style.id = 'hws-smart-preview-style';
+            style.type = 'text/css';
+            style.appendChild(documentRef.createTextNode('.hws-smart-preview{position:fixed;z-index:9998;right:4%;bottom:8%;box-sizing:border-box;width:36%;max-width:560px;max-height:42%;overflow:hidden;padding:22px 26px;color:#fff;background:rgba(16,18,22,.94);border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 10px 36px rgba(0,0,0,.4);font-family:Arial,sans-serif;pointer-events:none}.hws-smart-preview__type{margin-bottom:8px;color:#8ddc9c;font-size:13px;letter-spacing:.12em;text-transform:uppercase}.hws-smart-preview__title{font-size:26px;font-weight:700;line-height:1.15}.hws-smart-preview__original,.hws-smart-preview__meta,.hws-smart-preview__genres{margin-top:8px;color:rgba(255,255,255,.76);font-size:15px}.hws-smart-preview__overview{display:-webkit-box;overflow:hidden;margin-top:12px;color:rgba(255,255,255,.9);font-size:15px;line-height:1.4;-webkit-line-clamp:4;-webkit-box-orient:vertical}@media(max-width:900px){.hws-smart-preview{right:3%;bottom:6%;width:44%;padding:16px 18px}.hws-smart-preview__title{font-size:20px}.hws-smart-preview__overview{font-size:13px}}'));
+            (documentRef.head || documentRef.documentElement).appendChild(style);
+        }
+
+        function renderPanel(data) {
+            if (!panel) return;
+            var title = safeText(valueFor(data, ['title', 'name', 'original_title', 'original_name']));
+            var original = safeText(valueFor(data, ['original_title', 'original_name']));
+            var meta = [];
+            var year = yearOf(data);
+            var rating = valueFor(data, ['vote_average', 'imdb_rating', 'kp_rating']);
+            var runtime = valueFor(data, ['runtime', 'episode_run_time']);
+            var age = valueFor(data, ['pg', 'certification', 'age']);
+            var seasons = valueFor(data, ['number_of_seasons']);
+            var episodes = valueFor(data, ['number_of_episodes']);
+            var kind = data && isTvCard(data) ? (typeof options.isAnimeCard === 'function' && options.isAnimeCard(data) ? 'Аниме' : 'Сериал') : 'Фильм';
+            if (year) meta.push(year);
+            if (rating) meta.push('★ ' + safeText(rating));
+            if (runtime) meta.push(safeText(isArray(runtime) ? runtime[0] : runtime) + ' мин');
+            if (age) meta.push(safeText(age));
+            if (seasons) meta.push(seasons + (Number(seasons) === 1 ? ' сезон' : ' сез.'));
+            if (episodes) meta.push(episodes + ' сер.');
+            panel.querySelector('.hws-smart-preview__type').textContent = kind;
+            panel.querySelector('.hws-smart-preview__title').textContent = title;
+            panel.querySelector('.hws-smart-preview__original').textContent = original && original !== title ? original : '';
+            panel.querySelector('.hws-smart-preview__meta').textContent = meta.join('  ·  ');
+            panel.querySelector('.hws-smart-preview__genres').textContent = genresOf(data);
+            panel.querySelector('.hws-smart-preview__overview').textContent = safeText(valueFor(data, ['overview', 'description']));
+        }
+
+        function showPanel(data) {
+            if (!panel) {
+                panelStyle();
+                panel = makePanel();
+                if (!panel) return;
+                documentRef.body.appendChild(panel);
+            }
+
+            renderPanel(data);
+            loadDetails(data);
+        }
+
+        function loadDetails(data) {
+            if (typeof options.getDetails !== 'function' || !data || !data.id) return;
+            var source = (data.source || 'tmdb').toLowerCase();
+            if (source !== 'tmdb' && source !== 'cub') return;
+            var type = isTvCard(data) ? 'tv' : 'movie';
+            var key = type + ':' + data.id;
+            var token = focusToken;
+
+            function apply(details) {
+                if (!details || token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
+                var merged = {};
+                var name;
+                for (name in data) if (Object.prototype.hasOwnProperty.call(data, name)) merged[name] = data[name];
+                for (name in details) if (Object.prototype.hasOwnProperty.call(details, name) && (merged[name] === null || typeof merged[name] === 'undefined' || merged[name] === '')) merged[name] = details[name];
+                renderPanel(merged);
+            }
+
+            if (detailCache[key]) return apply(detailCache[key]);
+            if (detailCache['$' + key]) return;
+            detailCache['$' + key] = true;
+            options.getDetails(type, data.id, function (details) {
+                detailCache[key] = details;
+                delete detailCache['$' + key];
+                apply(details);
+            }, function () {
+                delete detailCache['$' + key];
+            });
         }
 
         function onFocus(event) {
@@ -671,7 +829,7 @@
                 if (!hasClass(element, 'card') || !hasClass(element, 'selector')) continue;
 
                 if (hasClass(element, 'focus')) setFocused(element);
-                else if (focusedCard === element) focusedCard = null;
+                else if (focusedCard === element) setFocused(null);
             }
         }
 
@@ -714,8 +872,12 @@
         }
 
         function stop() {
+            resetPreview();
             if (started && documentRef) documentRef.removeEventListener('hover:focus', onFocus, true);
             if (observer) observer.disconnect();
+
+            var style = documentRef && documentRef.getElementById('hws-smart-preview-style');
+            if (style && style.parentNode) style.parentNode.removeChild(style);
 
             observer = null;
             started = false;
@@ -726,6 +888,8 @@
             if (destroyed) return;
 
             stop();
+            var style = documentRef && documentRef.getElementById('hws-smart-preview-style');
+            if (style && style.parentNode) style.parentNode.removeChild(style);
             initialized = false;
             destroyed = true;
             documentRef = null;
@@ -840,7 +1004,12 @@
             },
             enabled: function () {
                 return setting(SETTINGS.previewEnabled, true);
-            }
+            },
+            timers: timers,
+            getDetails: function (type, id, ok, fail) {
+                tmdbGet(type + '/' + id, ok, fail);
+            },
+            isAnimeCard: isAnimeCard
         });
 
         function L() {

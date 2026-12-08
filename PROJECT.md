@@ -1,6 +1,6 @@
 # Технический паспорт проекта
 
-Базовый commit: ветка `main`, `07a835f` (`style(ui): use green corner badge for watched items`). Документ актуализирован 27.11.2026 по локальной рабочей копии, включая незакоммиченную статистику и тесты. Он не подтверждает состояние живого проекта Supabase или настройки GitHub Pages.
+Базовый commit текущей рабочей ветки — `main` `9e0bd0c`. Документ актуализирован 08.12.2026 по локальной ветке `feature/smart-preview`; этапы Smart Preview фиксируются отдельными локальными коммитами и ещё не опубликованы/не слиты. Это не подтверждает состояние живого проекта Supabase или настройки GitHub Pages.
 
 ## Назначение и компоненты
 
@@ -20,6 +20,7 @@
 | `tests/run.js`, `tests/harness.js` | Основные тесты и имитация API/DOM Lampa в Node. |
 | `tests/check_es5.js` | Статическая проверка синтаксиса ES5 и запрещённых для старых движков API. |
 | `tests/supabase_sync.test.mjs` | Проверки Edge Function, схемного контракта и миграции на моках. |
+| `tests/smart_preview.test.mjs` | Проверки адаптеров focus, панели, TMDB-видео и lifecycle Smart Preview. |
 | `tests/results.md` | Результат последнего запуска основного набора; обновляется командой `npm test`. |
 | `tests/integration/` | Сервер/заглушки для браузерной интеграционной проверки и её отчёт. |
 | `README.md`, `CHANGELOG.md` | Пользовательская документация и история версий. |
@@ -40,6 +41,34 @@
 Если перехват невозможен или возникает ошибка фильтра, плагин сохраняет исходный список. Прочие строки/категории не должны фильтроваться.
 
 Другие используемые API включают `Lampa.Timeline.view/update/link/watchedEpisode/listener`, `Lampa.TimeTable.get`, `Lampa.Storage.get/set`, `Lampa.SettingsApi`, `Lampa.Listener`, `Lampa.Reguest`, `Lampa.TMDB`, `Lampa.Lang`, `Lampa.Noty`, `Lampa.Activity` и `Lampa.Manifest`. Доступ к API проверяется защитными условиями и `try/catch`, поскольку версии отличаются.
+
+### Smart Preview
+
+`createSmartPreview(options)` — отдельная фабрика внутри клиентского файла со своим `init()`,
+`start()`, `suspend()`, `stop()`, `settingsChanged()` и `destroy()`. Плагин подключает её из `install()`;
+второй скрипт или новый URL установки не используется. Lampa 3.x отслеживается capture-обработчиком
+`hover:focus`, потому что событие не всплывает. Для legacy 2.3.0 используется отдельный адаптер
+`MutationObserver` по изменению класса `.card.selector.focus`; в тестах проверяется имитация этого API,
+а не реальная сборка телевизора.
+
+При стабильном фокусе фабрика ждёт заданную задержку (2 секунды по умолчанию), строит панель только
+из доступных полей `card_data` и при необходимости запрашивает `movie/{id}`/`tv/{id}` через уже
+имеющийся `tmdbGet()`. Детали кешируются в памяти (до 100 карточек) и применяются только если фокус
+всё ещё принадлежит исходной карточке. Данные вставляются через `textContent`.
+
+Через 3 секунды после панели `loadTrailer()` запрашивает `movie/{id}/videos` или `tv/{id}/videos`
+с языком Lampa и fallback `en-US`; `selectTrailer()` допускает только YouTube-видео типа Trailer.
+Лишь после выбора ролика `showTrailer()` лениво загружает YouTube IFrame API. Плеер отключает
+клавиатурное управление, запускается без звука по умолчанию и удаляется при смене фокуса;
+`onAutoplayBlocked` и `onError` очищают видео и показывают состояние. Кеш трейлеров и деталей
+ограничен 100 объектами.
+
+Настройки `hws_preview_enabled`, `hws_preview_info_enabled`, `hws_preview_trailer_enabled`,
+`hws_preview_info_delay`, `hws_preview_trailer_delay`, `hws_preview_sound`, `hws_preview_movies` и
+`hws_preview_series` зарегистрированы отдельной группой. Обработчик `onFull()` вызывает
+`smartPreview.suspend()` при завершении загрузки полной карточки. Supabase Sync и Timeline-контракт
+не меняются. Реальное поведение autoplay зависит от движка/прошивки; автоматические тесты не заменяют
+проверку на телевизоре.
 
 ### Главная лента «Избранное»
 
@@ -171,9 +200,9 @@ npm test
 
 Команда последовательно запускает:
 
-1. `node tests/run.js` — проверки чистой логики, имитации Lampa API, UI и регрессий, включая главную ленту избранного на 2.3.0/3.x, автоматическое снятие/скрытие начатых элементов, статистику и lifecycle экрана.
+1. `node tests/run.js` — 153 проверки логики, имитации Lampa API, UI и регрессий.
 2. `node tests/check_es5.js` — parser-based ES5/API compatibility check.
-3. `node --experimental-strip-types --test tests/supabase_sync.test.mjs` — 9 тестов Edge Function и SQL/client contract.
+3. `node --experimental-strip-types --test tests/supabase_sync.test.mjs tests/smart_preview.test.mjs` — 20 Node-тестов Edge Function/SQL-контракта и Smart Preview.
 
 `npm run serve` запускает `tests/integration/serve.js` для браузерного стенда; `tests/integration/torrserver_mock.js` имитирует TorrServer. Отчёт `tests/integration/RESULTS.md` описывает проверку в Chromium с собранными Lampa 2.3.0 и 3.4.4, живыми данными TMDB, а также пользовательскую проверку некоторых сценариев на LG webOS. Это не равнозначно автоматическому полному тесту на всех моделях телевизоров. `tests/results.md` формируется командой `npm test`; mock-стенд не заменяет повторную проверку экрана на реальном телевизоре.
 
@@ -194,4 +223,4 @@ README задаёт plugin URL GitHub Pages, который добавляетс
 
 ## Репозиторий на момент составления
 
-При последней проверке `HEAD` и `origin/main` указывали на `07a835f`. Рабочая копия содержит локальные изменения реализации статистики и тестов, а также правки `README.md`, `CHANGELOG.md` и `PROJECT.md`; они ещё не закоммичены и не опубликованы. `Backup/` и `supabase/.temp/` отображаются Git как неотслеживаемые; `Backup/` не открывался, эти пути не изменялись.
+Рабочая ветка `feature/smart-preview` создана от `main` на `9e0bd0c`; первые этапы focus, панели, трейлеров и настроек сохранены отдельными локальными коммитами. Ветка не слита и не опубликована. `Backup/` и `supabase/.temp/` остаются неотслеживаемыми и исключены из работы; их содержимое не изучалось и каталоги не изменялись.

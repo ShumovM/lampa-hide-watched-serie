@@ -630,6 +630,7 @@
         var trailerTimer = null;
         var player = null;
         var playerElement = null;
+        var playerMessageHandler = null;
         var focusToken = 0;
         var trailerCache = {};
         var trailerCacheKeys = [];
@@ -875,6 +876,11 @@
         }
 
         function destroyPlayer() {
+            if (playerMessageHandler) {
+                try { win.removeEventListener('message', playerMessageHandler, false); } catch (e0) {}
+                playerMessageHandler = null;
+            }
+
             if (player) {
                 try { if (typeof player.pause === 'function') player.pause(); } catch (e) {}
             }
@@ -1005,48 +1011,41 @@
             host.style.display = 'block';
             trailerStatus('Загрузка трейлера…');
 
-            function fail(message) {
-                if (token !== focusToken || !panel) return;
-                destroyPlayer();
-                trailerStatus(message || 'Трейлер недоступен');
-            }
-
-            if (videoInfo.streamUrl) return createPlayer(videoInfo.streamUrl);
-            if (typeof options.getTrailerStream !== 'function') return fail('Плеер Rutube недоступен');
-            options.getTrailerStream(videoInfo.id, function (json) {
-                if (token !== focusToken || !panel) return;
-                var streamUrl = json && json.video_balancer && json.video_balancer.m3u8;
-                if (!streamUrl) return fail('Rutube не отдал видео');
-                videoInfo.streamUrl = streamUrl;
-                createPlayer(streamUrl);
-            }, function () { fail('Не удалось получить видео Rutube'); });
-
-            function createPlayer(streamUrl) {
+            function createPlayer() {
                 if (token !== focusToken || !panel || !focusedCard || cardData(focusedCard) !== data) return;
-                var video = documentRef.createElement('video');
-                video.className = 'hws-smart-preview__player';
-                video.setAttribute('playsinline', 'playsinline');
-                video.setAttribute('muted', 'muted');
-                video.setAttribute('autoplay', 'autoplay');
-                video.setAttribute('preload', 'metadata');
-                video.muted = typeof options.muted !== 'function' || options.muted() !== false;
-                video.autoplay = true;
-                video.playsInline = true;
-                video.style.objectFit = 'cover';
-                video.src = streamUrl;
-                video.onerror = function () { fail('Rutube не воспроизвёл трейлер'); };
-                host.appendChild(video);
-                player = video;
-                playerElement = video;
-                trailerStatus('');
+                var iframe = documentRef.createElement('iframe');
+                var muted = typeof options.muted !== 'function' || options.muted() !== false;
+                iframe.className = 'hws-smart-preview__player';
+                iframe.setAttribute('title', 'Трейлер Rutube');
+                iframe.setAttribute('frameborder', '0');
+                iframe.setAttribute('allow', 'autoplay; fullscreen');
+                iframe.setAttribute('allowfullscreen', 'allowfullscreen');
+                iframe.setAttribute('webkitallowfullscreen', 'webkitallowfullscreen');
+                iframe.src = 'https://rutube.ru/play/embed/' + encodeURIComponent(videoInfo.id) + '?autoplay=true&autostartmute=' + (muted ? 'true' : 'false');
+                host.appendChild(iframe);
+                player = iframe;
+                playerElement = iframe;
+                trailerStatus('Загрузка Rutube…');
+                playerMessageHandler = function (event) {
+                    if (player !== iframe || token !== focusToken || (event.source && event.source !== iframe.contentWindow)) return;
+                    if (event.origin && !/(^|\.)rutube\.ru$/i.test(event.origin.replace(/^https?:\/\//, '').split(':')[0])) return;
 
-                try {
-                    var promise = video.play();
-                    if (promise && typeof promise.catch === 'function') promise.catch(function () { fail('Не удалось запустить трейлер'); });
-                } catch (e) {
-                    fail('Не удалось запустить трейлер');
-                }
+                    var message = event.data;
+                    if (typeof message === 'string') {
+                        try { message = JSON.parse(message); } catch (e) { return; }
+                    }
+                    if (!message || !message.type) return;
+
+                    if (message.type === 'player:playStart' || (message.type === 'player:changeState' && message.data && message.data.state === 'playing')) {
+                        trailerStatus('');
+                    } else if (message.type === 'player:error') {
+                        trailerStatus('Rutube: ' + (message.data && message.data.text || 'не удалось воспроизвести трейлер'));
+                    }
+                };
+                if (typeof win.addEventListener === 'function') win.addEventListener('message', playerMessageHandler, false);
             }
+
+            createPlayer();
         }
 
         function loadTrailer(data, token) {
@@ -1293,7 +1292,6 @@
             mediaEnabled: function (type) { return setting(type === 'series' ? SETTINGS.previewSeries : SETTINGS.previewMovies, true); },
             timers: timers,
             searchTrailers: options.searchTrailers || searchRutubeTrailers,
-            getTrailerStream: options.getTrailerStream || getRutubeTrailerStream,
         });
 
         function rutubeRequest(url, ok, fail) {
@@ -1322,10 +1320,6 @@
                 if (win.AndroidJS) return fail(error);
                 rutubeRequest('https://rutube-search.root-1a7.workers.dev/' + url, ok, fail);
             });
-        }
-
-        function getRutubeTrailerStream(id, ok, fail) {
-            rutubeRequest('https://rutube.ru/api/play/options/' + encodeURIComponent(id) + '/?format=json&no_404=true', ok, fail);
         }
 
         function L() {
